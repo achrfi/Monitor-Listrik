@@ -1,0 +1,9 @@
+{
+  "host": "BROKER_HOST",
+  "port": 1883,
+  "device_id": "ISI_ID_UNIK",
+  "username": "",
+  "password": "",
+  "tls": false,
+  "ca_file": null
+}
