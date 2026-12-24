@@ -3,8 +3,8 @@
     "short_name": "Monitor Listrik",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#fdfcfc",
-    "theme_color": "#fdfcfc",
+    "background_color": "#121418",
+    "theme_color": "#121418",
     "description": "Dashboard monitoring listrik dan kontrol prioritas colokan.",
     "prefer_related_applications": false,
     "icons": [

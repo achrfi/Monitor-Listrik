@@ -1,6 +1,5 @@
 /.venv/
 /logs/
-/PROMPT-AGENT-MONITORING-MQTT.md
 *.log
 *.sqlite3*
 .env
@@ -26,3 +25,19 @@ __pycache__/
 /app/android/local.properties
 /app/android/key.properties
 /app/android/**/GeneratedPluginRegistrant.java
+
+# Generated, verification and local-only artifacts
+/.ruff_cache/
+/.pytest_cache/
+/VERIFIKASI.md
+/docs/verifikasi/
+/playwright-report/
+/test-results/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.apk
+*.aab
+Thumbs.db
+desktop.ini

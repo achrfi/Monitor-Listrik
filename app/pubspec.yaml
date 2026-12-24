@@ -22,7 +22,11 @@ flutter:
   assets:
     - assets/bolt.png
     - assets/fonts/OFL.txt
+    - assets/fonts/Manrope-OFL.txt
   fonts:
+    - family: Manrope
+      fonts:
+        - asset: assets/fonts/Manrope.ttf
     - family: JetBrains Mono
       fonts:
         - asset: assets/fonts/JetBrainsMono-Regular.ttf

@@ -87,12 +87,47 @@ def temperature(value):
 
 def config_ok(data):
     return (
-        data.keys() == {"batas", "trip", "saklar", "prio", "mute"}
+        data.keys() - {"wifi"} == {"batas", "trip", "saklar", "prio", "mute"}
         and integer(data["batas"], 50, 2000)
         and integer(data["trip"], 40, 80)
         and four(data["saklar"], bit)
         and four(data["prio"], lambda v: integer(v, 1, 9))
         and bit(data["mute"])
+    )
+
+
+def wifi_config(data):
+    if not isinstance(data, dict) or data.keys() - {"add"} != {"session", "current", "ssids"}:
+        return None
+    if "add" in data and data["add"] is not True:
+        return None
+    names = data["ssids"]
+    if not (
+        integer(data["session"], 1, 200_000_000)
+        and isinstance(names, list) and 1 <= len(names) <= 8
+        and integer(data["current"], 1, len(names))
+        and all(isinstance(s, str) and re.fullmatch(r"(?:[0-9a-f]{2}){1,32}", s) for s in names)
+    ):
+        return None
+    try:
+        decoded = [bytes.fromhex(s).decode("utf-8") for s in names]
+    except UnicodeDecodeError:
+        return None
+    if len(set(decoded)) != len(names) or not all(text(s, 32) for s in decoded):
+        return None
+    return {**data, "ssids": decoded}
+
+
+def valid_network(body):
+    if not isinstance(body, dict) or body.keys() != {"session", "ssid", "password"}:
+        return False
+    ssid, password = body["ssid"], body["password"]
+    return (
+        integer(body["session"], 1, 200_000_000)
+        and text(ssid, 32) and len(ssid.encode("utf-8")) <= 32
+        and isinstance(password, str) and 8 <= len(password) <= 63
+        and password.isascii() and password.isprintable()
+        and ssid != password
     )
 
 
@@ -153,6 +188,11 @@ def decode(suffix, payload, retained):
         valid = telemetry_ok(data)
     elif suffix == "konfig":
         valid = config_ok(data)
+        if valid and "wifi" in data:
+            # Never forward raw extra fields or let a bad SSID disable electrical controls.
+            wifi = wifi_config(data.pop("wifi"))
+            if wifi:
+                data["wifi"] = wifi
     else:
         valid = (
             data.keys() == {"kode", "teks"}

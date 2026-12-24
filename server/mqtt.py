@@ -32,6 +32,7 @@ class MqttBridge:
         client.on_subscribe = self._subscribed
 
     def start(self):
+        self.monitor.history.claim_writer()
         self.client.connect_async(self.config.host, self.config.port, keepalive=15)
         self.client.loop_start()
 
@@ -67,13 +68,24 @@ class MqttBridge:
         self.monitor.published(mid)
 
     def publish(self, target, payload):
-        if target not in CONTROL_LIMITS:
+        if target not in CONTROL_LIMITS and target != "wifi":
             raise ApiError("Target tidak didukung.")
+        return self._send(f"set/{target}", payload)
+
+    def provision(self, session, ssid, password):
+        cfg = self.config
+        if not (cfg.tls and cfg.ca_file and cfg.username and cfg.password):
+            raise ApiError("Penambahan jaringan memerlukan MQTT privat dengan TLS dan akun.", 503)
+        name = ssid.encode("utf-8")
+        packet = session.to_bytes(4, "big") + bytes((len(name), len(password)))
+        return self._send("provision/wifi", packet + name + password.encode("ascii"))
+
+    def _send(self, suffix, payload):
         if not self.client.is_connected():
             raise ApiError("Koneksi broker terputus.", 503)
         # Clean session + QoS 0: no replay of commands on reconnect.
         info = self.client.publish(
-            f"{self.config.prefix}/set/{target}", payload, qos=0, retain=False
+            f"{self.config.prefix}/{suffix}", payload, qos=0, retain=False
         )
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
             raise ApiError("Gagal mengirim perintah ke broker.", 503)

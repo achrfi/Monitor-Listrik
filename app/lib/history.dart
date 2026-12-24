@@ -1,11 +1,12 @@
 import 'dart:collection';
-import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
 import 'dashboard.dart';
 import 'design.dart';
+import 'series.dart';
+import 'trend.dart';
 
 class HistoryPage extends StatefulWidget {
   const HistoryPage({
@@ -14,21 +15,20 @@ class HistoryPage extends StatefulWidget {
     required this.state,
     required this.live,
   });
-
   final MonitorApi api;
   final MonitorState state;
   final bool live;
-
   @override
   State<HistoryPage> createState() => _HistoryPageState();
 }
 
 class _HistoryPageState extends State<HistoryPage> {
   int _hours = 1;
-  bool _energy = false;
-  Object? _error;
-  final _samples = SplayTreeMap<int, Json>();
+  Measure _metric = Measure.power;
+  int? _probe;
+  final _samples = SplayTreeMap<int, Sample>();
   final _events = SplayTreeMap<int, Json>();
+  String? _error;
   bool _loaded = false;
   int _request = 0;
 
@@ -41,242 +41,449 @@ class _HistoryPageState extends State<HistoryPage> {
   @override
   void didUpdateWidget(HistoryPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.live && !oldWidget.live) _load(clear: true);
+    if (widget.live && !oldWidget.live) _load();
     final sample = widget.state.sample;
     final event = widget.state.event;
     if (sample != null && sample['id'] != oldWidget.state.sample?['id']) {
-      _samples[sample['id']] = sample;
-      _trim(DateTime.parse(sample['at']));
+      _samples[sample['id']] = Sample(sample);
+      _trim(_samples.values.last.time);
     }
     if (event != null && event['id'] != oldWidget.state.event?['id']) {
       _events[event['id']] = event;
-      _trim(DateTime.parse(event['at']));
+      _trim(DateTime.parse(event['at']).millisecondsSinceEpoch);
     }
   }
 
-  void _trim(DateTime now) {
-    final start = now.subtract(Duration(hours: _hours));
-    for (final entries in [_samples, _events]) {
-      while (entries.isNotEmpty &&
-          DateTime.parse(entries.values.first['at']).isBefore(start)) {
-        entries.remove(entries.firstKey());
-      }
+  void _trim(int now) {
+    final start = now - Duration(hours: _hours).inMilliseconds;
+    while (_samples.isNotEmpty && _samples.values.first.time < start) {
+      _samples.remove(_samples.firstKey());
     }
-    while (_events.length > 100) {
+    while (_events.isNotEmpty &&
+        (_events.length > 100 ||
+            DateTime.parse(_events.values.first['at']).millisecondsSinceEpoch <
+                start)) {
       _events.remove(_events.firstKey());
     }
   }
 
-  Future<void> _load({bool clear = false}) async {
+  Future<void> _load() async {
     final sequence = ++_request;
-    if (clear) {
-      setState(() {
-        _loaded = false;
-        _samples.clear();
-        _events.clear();
-        _error = null;
-      });
-    }
+    _loaded = false;
+    _samples.clear();
+    _events.clear();
+    _error = null;
     try {
       final data = await widget.api.history(_hours);
-      if (mounted && sequence == _request) {
-        setState(() {
-          // Merge by SQLite id so a simultaneous SSE sample is not lost or duplicated.
-          for (final sample in (data['samples'] as List).cast<Json>()) {
-            _samples[sample['id']] = sample;
-          }
-          for (final event in (data['events'] as List).cast<Json>()) {
-            _events[event['id']] = event;
-          }
-          _loaded = true;
-          _error = null;
-        });
+      if (!mounted || sequence != _request) return;
+      // Keep SSE frames that arrived while the history request was in flight.
+      for (final sample in (data['samples'] as List).cast<Json>()) {
+        _samples[sample['id']] = Sample(sample);
       }
+      for (final event in (data['events'] as List).cast<Json>()) {
+        _events[event['id']] = event;
+      }
+      if (_samples.isNotEmpty) _trim(_samples.values.last.time);
+      setState(() => _loaded = true);
     } on ApiException catch (error) {
-      if (mounted && sequence == _request) setState(() => _error = error);
+      if (mounted && sequence == _request) {
+        setState(() => _error = error.message);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final key = _energy ? 'e' : 'p';
-    final unit = _energy ? 'kWh' : 'W';
-    final values = [
-      for (final sample in _samples.values)
-        _Point(
-          DateTime.parse(sample['at'] as String),
-          (sample[key] as num?)?.toDouble(),
-        ),
-    ];
-    final hasValues = values.any((point) => point.value != null);
-
+    final rows = _samples.values.toList(growable: false);
+    final temperature = _metric == Measure.temperature;
+    final lines = temperature
+        ? [for (var i = 0; i < 4; i++) Trace(rows, _metric, i)]
+        : [Trace(rows, _metric)];
+    final limit =
+        widget.live && widget.state.online && _metric != Measure.energy
+        ? widget.state.reported(temperature ? 'trip' : 'batas')
+        : null;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const PageTitle('Riwayat'),
-        const SizedBox(height: 12),
         Panel(
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                spacing: 12,
-                runSpacing: 10,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Wrap(
-                    children: [
-                      for (final hours in [1, 6, 24])
-                        TabLink(
-                          '$hours jam',
-                          selected: _hours == hours,
-                          onPressed: () {
-                            if (hours == _hours) return;
-                            setState(() => _hours = hours);
-                            _load(clear: true);
-                          },
-                        ),
-                    ],
-                  ),
-                  Wrap(
-                    children: [
-                      for (final energy in [false, true])
-                        TabLink(
-                          energy ? 'Energi' : 'Daya',
-                          selected: _energy == energy,
-                          onPressed: () => setState(() => _energy = energy),
-                        ),
-                    ],
-                  ),
-                ],
+              LayoutBuilder(
+                builder: (context, box) {
+                  final wide =
+                      box.maxWidth >= 620 &&
+                      MediaQuery.textScalerOf(context).scale(15) <= 18;
+                  Widget tabs(
+                    List<String> labels,
+                    int selected,
+                    void Function(int) choose, {
+                    bool filled = false,
+                  }) => Container(
+                    decoration: BoxDecoration(
+                      color: filled ? night : null,
+                      borderRadius: corners,
+                    ),
+                    padding: EdgeInsets.all(filled ? 4 : 0),
+                    child: Row(
+                      children: [
+                        for (final (i, label) in labels.indexed)
+                          Expanded(
+                            child: Semantics(
+                              selected: i == selected,
+                              child: TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: i == selected
+                                      ? (filled ? ink : amber)
+                                      : mutedInk,
+                                  backgroundColor: i == selected
+                                      ? (filled
+                                            ? raised
+                                            : amber.withValues(alpha: .1))
+                                      : Colors.transparent,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                ),
+                                onPressed: () => choose(i),
+                                child: Text(
+                                  label,
+                                  style: const TextStyle(fontSize: 14),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                  final metrics = tabs(
+                    [for (final m in Measure.values) m.label],
+                    _metric.index,
+                    (i) => setState(() {
+                      _metric = Measure.values[i];
+                      _probe = null;
+                    }),
+                    filled: true,
+                  );
+                  const hours = [1, 6, 24];
+                  final periods = tabs(
+                    [for (final h in hours) '$h jam'],
+                    hours.indexOf(_hours),
+                    (i) {
+                      if (hours[i] != _hours) {
+                        setState(() {
+                          _hours = hours[i];
+                          _load();
+                        });
+                      }
+                    },
+                  );
+                  return wide
+                      ? Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            SizedBox(width: 328, child: metrics),
+                            SizedBox(width: 255, child: periods),
+                          ],
+                        )
+                      : Column(
+                          children: [
+                            metrics,
+                            const SizedBox(height: 6),
+                            periods,
+                          ],
+                        );
+                },
               ),
-              const SizedBox(height: 20),
-              if (_error != null)
-                StatusLabel(label: _error.toString(), warning: true),
-              if (!_loaded && _error == null)
-                const Text('[…] Memuat riwayat', style: caption)
-              else if (_loaded && !hasValues)
-                const Text('Belum ada sampel valid pada rentang waktu ini.')
-              else if (hasValues) ...[
-                Text(
-                  _energy ? 'Energi kumulatif · kWh' : 'Daya aktif total · W',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+              const Divider(height: 31),
+              if (_error != null) ...[
+                StatusLabel(label: _error!, warning: true),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _load();
+                  }),
+                  child: const Text('Coba lagi'),
                 ),
-                const SizedBox(height: 8),
-                Semantics(
-                  label:
-                      'Grafik $unit. Pembacaan terakhir ${readNumber(values.last.value, _energy ? 3 : 1)} $unit.',
-                  child: SizedBox(
-                    height: 190,
-                    child: CustomPaint(painter: _Chart(values, _energy)),
+              ] else if (!_loaded)
+                const Text('Memuat riwayat…', style: caption)
+              else
+                _Readings(
+                  key: ValueKey((_hours, _metric)),
+                  lines: lines,
+                  probe: _probe,
+                  limit: limit,
+                  choose: (i) =>
+                      setState(() => _probe = i == _probe ? null : i),
+                ),
+            ],
+          ),
+        ),
+        if (_loaded) ...[
+          const SectionTitle('Kejadian', icon: Icons.history_rounded),
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_events.isEmpty)
+                  const Text(
+                    'Belum ada kejadian pada rentang waktu ini.',
+                    style: caption,
                   ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  spacing: 12,
-                  children: [
-                    Text(localStamp(values.first.at), style: caption),
-                    Text(localStamp(values.last.at), style: caption),
-                  ],
-                ),
+                for (final event in _events.values.toList().reversed) ...[
+                  if (event['id'] != _events.lastKey())
+                    const Divider(height: 1),
+                  EventRow(event),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-        const SectionTitle('Kejadian'),
-        Panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_loaded && _events.isEmpty)
-                const Text('Belum ada kejadian pada rentang waktu ini.'),
-              for (final event in _events.values.toList().reversed)
-                EventRow(event),
-            ],
-          ),
-        ),
+        ],
       ],
     );
   }
 }
 
-class _Point {
-  const _Point(this.at, this.value);
-
-  final DateTime at;
-  final double? value;
+class _Readings extends StatefulWidget {
+  const _Readings({
+    super.key,
+    required this.lines,
+    required this.probe,
+    required this.limit,
+    required this.choose,
+  });
+  final List<Trace> lines;
+  final int? probe, limit;
+  final ValueChanged<int> choose;
+  @override
+  State<_Readings> createState() => _ReadingsState();
 }
 
-class _Chart extends CustomPainter {
-  const _Chart(this.points, this.energy);
-
-  final List<_Point> points;
-  final bool energy;
-
+class _ReadingsState extends State<_Readings> {
+  int? _time;
   @override
-  void paint(Canvas canvas, Size size) {
-    const left = 80.0;
-    final width = math.max(1.0, size.width - left - 8);
-    final height = size.height - 16;
-    final maximum = points.fold(
-      0.0,
-      (max, point) => math.max(max, point.value ?? 0),
-    );
-    final top = maximum > 0 ? maximum * 1.08 : 1.0;
-    final grid = Paint()..color = border;
-    for (var i = 0; i <= 4; i++) {
-      final y = 8 + height * i / 4;
-      canvas.drawLine(Offset(left, y), Offset(left + width, y), grid);
-      final text = TextPainter(
-        text: TextSpan(
-          text: readNumber(top * (1 - i / 4), energy ? 3 : 0),
-          style: const TextStyle(
-            fontFamily: mono,
-            color: mutedInk,
-            fontSize: 12,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: left - 3);
-      text.paint(canvas, Offset(0, y - 6));
-      text.dispose();
-    }
-
-    final length = math.max(
-      1,
-      points.last.at.difference(points.first.at).inMilliseconds,
-    );
-    final line = Paint()
-      ..color = bodyInk
-      ..strokeWidth = 1.5;
-    Offset? previous;
-    DateTime? previousAt;
-    for (final point in points) {
-      final value = point.value;
-      if (value == null) {
-        previous = null;
-        continue;
-      }
-      final x =
-          left +
-          width * point.at.difference(points.first.at).inMilliseconds / length;
-      final y = 8 + height * (1 - value / top);
-      final offset = Offset(x, y);
-      if (previous != null &&
-          previousAt != null &&
-          point.at.difference(previousAt).inMilliseconds < 6000) {
-        canvas.drawLine(previous, offset, line);
-      } else {
-        canvas.drawCircle(offset, 3, line);
-      }
-      previous = offset;
-      previousAt = point.at;
+  void didUpdateWidget(_Readings oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final rows = widget.lines.first.rows;
+    if (rows.isEmpty || (_time != null && _time! < rows.first.time)) {
+      _time = null;
     }
   }
 
   @override
-  bool shouldRepaint(covariant _Chart oldDelegate) =>
-      points != oldDelegate.points || energy != oldDelegate.energy;
+  Widget build(BuildContext context) {
+    final all = widget.lines;
+    final probe = widget.probe;
+    final visible = probe == null ? all : [all[probe]];
+    final line = visible.first;
+    final rows = line.rows;
+    final metric = line.measure;
+    final axis = ChartScale.forLines(visible);
+    final limit = widget.limit;
+    final showLimitLine =
+        limit != null &&
+        axis != null &&
+        axis.low <= limit &&
+        limit <= axis.high;
+    final selected = _time;
+    final row = selected == null
+        ? rows.lastOrNull
+        : nearestSample(rows, selected);
+    final date = selected ?? row?.time;
+    final title = switch (metric) {
+      Measure.power => 'Daya aktif total',
+      Measure.energy => 'Energi kumulatif',
+      Measure.temperature =>
+        probe == null ? 'Suhu per colokan' : 'Suhu Colokan ${probe + 1}',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 12,
+          runSpacing: 5,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            IconLabel(
+              icon: switch (metric) {
+                Measure.power => Icons.bolt_rounded,
+                Measure.energy => Icons.electric_meter_outlined,
+                Measure.temperature => Icons.thermostat_rounded,
+              },
+              label: '$title · ${metric.unit}',
+              color: traceColor(line),
+            ),
+            if (limit != null)
+              Text(
+                '${showLimitLine ? "– – –  " : ""}Batas saat ini $limit ${metric.unit}',
+                style: caption.copyWith(
+                  color: showLimitLine ? danger : mutedInk,
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (metric == Measure.temperature) ...[
+          CardGrid(
+            minWidth: 115,
+            gap: 8,
+            children: [
+              for (final (i, trace) in all.indexed)
+                Semantics(
+                  selected: probe == i,
+                  child: OutlinedButton(
+                    onPressed: () => widget.choose(i),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 8,
+                        horizontal: 8,
+                      ),
+                      backgroundColor: probe == i
+                          ? probes[i].withValues(alpha: .12)
+                          : Colors.transparent,
+                      side: BorderSide(color: probe == i ? probes[i] : border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            ProbeSymbol(i),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text('Colokan ${i + 1}', style: caption),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          trace.format(row == null ? null : trace.value(row)),
+                          style: heading.copyWith(color: probes[i]),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            probe == null
+                ? 'Pilih colokan untuk melihat satu grafik.'
+                : 'Ketuk Colokan ${probe + 1} lagi untuk membandingkan semua.',
+            style: caption,
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (axis == null)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Text(
+              'Belum ada sampel valid pada rentang waktu ini.',
+              style: caption,
+            ),
+          )
+        else ...[
+          if (visible.length == 1) ...[
+            LayoutBuilder(
+              builder: (context, box) {
+                final long =
+                    line.format(line.max).length > 9 ||
+                    MediaQuery.textScalerOf(context).scale(15) > 17;
+                final stacked = box.maxWidth < (long ? 390 : 310);
+                Widget stat(
+                  String label,
+                  num? value,
+                  Color color, {
+                  bool primary = false,
+                }) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(label, style: caption),
+                    const SizedBox(height: 2),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        line.format(value),
+                        style: numberStyle.copyWith(
+                          fontSize: primary ? 27 : 19,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+                final latest = stat(
+                  selected == null ? 'Terakhir' : 'Pilihan',
+                  row == null ? null : line.value(row),
+                  traceColor(line),
+                  primary: true,
+                );
+                final ranges = Row(
+                  children: [
+                    Expanded(child: stat('Minimum', line.min, ink)),
+                    Expanded(child: stat('Maksimum', line.max, ink)),
+                  ],
+                );
+                return stacked
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [latest, const SizedBox(height: 8), ranges],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 4, child: latest),
+                          Expanded(flex: 7, child: ranges),
+                        ],
+                      );
+              },
+            ),
+            const SizedBox(height: 14),
+          ],
+          Semantics(
+            label: 'Grafik $title, ${metric.unit}',
+            child: Trend(
+              lines: visible,
+              axis: axis,
+              limit: limit,
+              cursor: selected,
+              inspect: (ms) {
+                if (_time != ms) setState(() => _time = ms);
+              },
+            ),
+          ),
+          const Divider(height: 20),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (date != null)
+                Text(
+                  '${row == null
+                      ? 'Jeda data'
+                      : selected == null
+                      ? 'Terakhir'
+                      : 'Pilihan'} · ${localStamp(DateTime.fromMillisecondsSinceEpoch(date))}',
+                  style: caption,
+                ),
+              if (selected != null)
+                TextButton(
+                  onPressed: () => setState(() => _time = null),
+                  child: const Text('Ke terbaru'),
+                )
+              else
+                const Text(
+                  'Ketuk atau geser grafik untuk melihat nilai.',
+                  style: caption,
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
 }

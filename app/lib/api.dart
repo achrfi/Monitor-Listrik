@@ -25,6 +25,7 @@ class MonitorApi {
   Future<Json> _send(String method, String path, [Json? body]) async {
     try {
       final request = http.Request(method, origin.resolve(path))
+        ..followRedirects = false
         ..headers['Authorization'] = 'Bearer $token'
         ..headers['Accept'] = 'application/json';
       if (body != null) {
@@ -107,6 +108,25 @@ class MonitorApi {
   Future<void> command(String target, int value) =>
       _send('POST', '/api/commands', {'target': target, 'value': value});
 
+  Future<void> switchWifi(int session, int slot) =>
+      _send('POST', '/api/wifi', {'session': session, 'slot': slot});
+
+  bool get canSendPassword =>
+      origin.scheme == 'https' ||
+      (origin.scheme == 'http' &&
+          const {'localhost', '127.0.0.1'}.contains(origin.host));
+
+  Future<void> addWifi(int session, String name, String password) {
+    if (!canSendPassword) {
+      throw const ApiException('Buka dashboard lewat HTTPS atau localhost.');
+    }
+    return _send('POST', '/api/wifi/networks', {
+      'session': session,
+      'ssid': name,
+      'password': password,
+    });
+  }
+
   Future<Json> history(int hours) => _send('GET', '/api/history?hours=$hours');
 
   void close() => _client.close();
@@ -135,7 +155,11 @@ class MonitorState {
   }
 }
 
-typedef SendCommand = Future<void> Function(String target, int value);
+typedef SendCommand = Future<void> Function(
+  String target,
+  int value, {
+  int? wifiSession,
+});
 
 String switchText(int? value) => switch (value) {
   1 => 'ON',

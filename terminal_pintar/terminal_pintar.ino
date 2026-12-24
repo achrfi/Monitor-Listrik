@@ -4,9 +4,9 @@
   Fitur:
    - Ukur tegangan, arus, daya, kWh, frekuensi, faktor daya (PZEM-004T)
    - 4 relay (4 colokan) dengan PRIORITAS yang bisa diatur dari aplikasi
-   - Beban > batas daya -> colokan prioritas terendah diputus lebih dulu,
+   - Beban > batas daya -> colokan dengan angka prioritas terbesar diputus dulu,
      tunggu pembacaan stabil, ukur ulang, putus berikutnya kalau masih lebih
-   - Colokan yang diputus dipulihkan otomatis (prioritas tertinggi dulu)
+   - Colokan yang diputus dipulihkan otomatis (angka prioritas terkecil dulu)
      kalau beban sudah aman, dengan jeda bertambah kalau berulang (backoff)
    - Proteksi suhu: 4 sensor DS18B20 (satu per colokan), dashboard menampilkan 1 suhu (yang tertinggi)
    - kWh bulan ini dan hari ini (energi_bulanan.h), rupiah dihitung di aplikasi
@@ -15,7 +15,7 @@
 
   Library (Library Manager): PubSubClient (Nick O'Leary), OneWire, DallasTemperature,
                              PZEM004Tv30 (Jakub Mandula)
-  File pendamping (satu folder dengan .ino ini): energi_bulanan.h dan mqtt_local.h
+  File pendamping: energi_bulanan.h, pilihan_wifi.h, prioritas.h, validasi_pzem.h dan mqtt_local.h
 
   ============================ TOPIK MQTT ============================
   Awalan  : terminalpintar/<DEVICE_ID>      (DEVICE_ID diisi di mqtt_local.h)
@@ -30,16 +30,17 @@
          "alarm":0,"status":"NORMAL","relay":[1,1,0,1],"rssi":-61}
         nilai yang tidak terbaca dikirim sebagai null
    <awalan>/konfig     JSON (retained, dikirim saat tersambung dan setiap ada perubahan):
-        {"batas":900,"trip":55,"saklar":[1,1,1,1],"prio":[4,3,2,1],"mute":0}
+        {"batas":900,"trip":55,"saklar":[1,1,1,1],"prio":[1,2,3,4],"mute":0}
    <awalan>/event      JSON {"kode":"overload|overheat|sensor_error|pzem_error","teks":"..."}  (tidak retained)
 
   Aplikasi -> ESP32 (publish, isi pesan = angka polos):
    <awalan>/set/batas       50-2000   (W)
    <awalan>/set/trip        40-80     (C)
    <awalan>/set/saklar/1..4 0 atau 1
-   <awalan>/set/prio/1..4   1-9       (angka besar = penting)
+   <awalan>/set/prio/1..4   1-9       (angka lebih besar diputus lebih dulu)
    <awalan>/set/mute        0 atau 1
-   <awalan>/set/sim         daya simulasi (W), hanya dipakai kalau SIMULASI_DAYA = 1
+   <awalan>/set/wifi        sesi daftar x 10 + nomor jaringan tersimpan (1..8)
+   <awalan>/provision/wifi  tambah jaringan, biner lewat MQTT TLS, tidak retained
 
   alarm: 0 normal, 1 PZEM tidak terbaca, 2 sensor suhu bermasalah, 3 beban berlebih, 4 suhu tinggi
 */
@@ -48,8 +49,8 @@
 #include "mqtt_local.h"  // Salin dari mqtt_local.example.h dan isi di komputer lokal.
 // Daftar Wi-Fi (maks 8) diatur lewat Serial Monitor TANPA upload ulang, contoh:
 //   wifi add NamaWifi SandiWifi  |  wifi list  |  wifi del NamaWifi  |  wifi scan  |  wifi status
-// (nama dan sandi tidak boleh mengandung spasi). Kalau beberapa jaringan terlihat sekaligus,
-// yang sinyalnya terkuat dicoba lebih dulu. WIFI_SSID/WIFI_PASS di mqtt_local.h hanya dipakai
+// (untuk nama dan sandi yang mengandung spasi gunakan Atur-WiFi.cmd). Dahulukan pilihan
+// USB atau jaringan terakhir yang berhasil masuk MQTT. WIFI_SSID/WIFI_PASS hanya dipakai
 // sebagai jaringan bawaan kalau daftar masih kosong.
 
 // ---- MQTT ----
@@ -70,11 +71,14 @@ int32_t  kRssi[MAX_NETS];
 uint8_t  jmlKandidat = 0, idxKandidat = 0;
 volatile uint16_t g_wifiAlasan = 0;
 String wifiPilihan;
+String wifiTujuan;  // Hanya selama percobaan; simpan setelah MQTT privat tersambung.
+uint32_t sesiWifi = 0;
+int pindahWifi = -1;
 uint8_t jaringanGagal = 0;
 uint32_t sejakTanpaBroker = 0;
 bool mdnsAktif = false;
 
-// 1 = daya diambil dari topik set/sim (untuk uji tanpa beban / tanpa PZEM)
+// 1 = daya simulasi melalui serial untuk uji tanpa beban / tanpa PZEM
 // 0 = daya asli dari PZEM
 #define SIMULASI_DAYA 0
 
@@ -89,11 +93,15 @@ bool mdnsAktif = false;
 #include <PZEM004Tv30.h>
 #include <Preferences.h>
 #include <esp_system.h>
+#include <esp_random.h>
 #include <esp_wifi.h>
 #if __has_include(<esp_mac.h>)
   #include <esp_mac.h>
 #endif
 #include "energi_bulanan.h"
+#include "pilihan_wifi.h"
+#include "prioritas.h"
+#include "validasi_pzem.h"
 
 // ===================== PIN =====================
 const uint8_t PIN_RELAY[4]    = {25, 26, 27, 33};
@@ -146,7 +154,7 @@ PubSubClient mqtt(netClient);
 volatile float   g_batasDaya = DEF_BATAS_W;
 volatile float   g_suhuTrip  = DEF_SUHU_TRIP;
 volatile bool    g_userOn[4] = {true, true, true, true};
-volatile uint8_t g_prio[4]   = {4, 3, 2, 1};     // colokan 1 paling penting (default)
+volatile uint8_t g_prio[4]   = {1, 2, 3, 4};     // default: colokan 4 diputus dulu
 volatile bool    g_resetShed[4] = {false, false, false, false};
 volatile bool    g_mute = false;
 volatile bool    g_dirty = false;                // ada pengaturan berubah -> simpan ke memori
@@ -203,7 +211,7 @@ void muatPengaturan() {
   jaringanMuat();
   for (int i = 0; i < 4; i++) {
     char k[8];
-    snprintf(k, sizeof(k), "p%d", i);  g_prio[i]   = prefs.getUChar(k, 4 - i);
+    snprintf(k, sizeof(k), "p%d", i);  g_prio[i]   = prefs.getUChar(k, g_prio[i]);
     snprintf(k, sizeof(k), "o%d", i);  g_userOn[i] = prefs.getBool(k, true);
   }
 }
@@ -218,26 +226,16 @@ void simpanPengaturan() {
   }
 }
 
-// Colokan menyala dengan prioritas terendah (seri: nomor terbesar)
-int pilihPotong() {
-  int best = -1;
-  for (int i = 0; i < 4; i++) {
-    if (!g_relayOn[i]) continue;
-    if (best < 0 || g_prio[i] <= g_prio[best]) best = i;
-  }
-  return best;
-}
-
-// Colokan diputus dengan prioritas tertinggi yang aman dipulihkan (seri: nomor terkecil)
+// Hanya pertimbangkan colokan yang aman dipulihkan.
 int pilihPulih(uint32_t now, float P, float batas) {
-  int best = -1;
+  bool kandidat[4] = {};
   for (int i = 0; i < 4; i++) {
     if (!shed[i] || !g_userOn[i] || kunciPanas[i]) continue;
     if ((int32_t)(now - pulihSetelah[i]) < 0) continue;
     if (!(P + estBeban[i] * PULIH_MARGIN < batas)) continue;
-    if (best < 0 || g_prio[i] > g_prio[best]) best = i;
+    kandidat[i] = true;
   }
-  return best;
+  return pilihColokan(g_prio, kandidat, AksiColokan::Nyala);
 }
 
 void naikkanAlarm(uint8_t &alarm, uint8_t level) { if (level > alarm) alarm = level; }
@@ -296,7 +294,7 @@ void siklusProteksi(uint32_t now) {
   float Vt, Ia = NAN, P = NAN, En = NAN, Frek = NAN, Pf = NAN;
 #if SIMULASI_DAYA
   P = g_simP; Vt = 220.0f; Ia = P / 220.0f; En = NAN; Frek = 50.0f; Pf = 1.0f;
-  bool pzemOK = true;
+  const bool dayaOK = true, pzemOK = true;
 #else
   // Konstruktor membuka UART. Jalankan sekali setelah Serial2 siap, bukan saat init global.
   static PZEM004Tv30 pzem(Serial2, PIN_PZEM_RX, PIN_PZEM_TX);
@@ -307,34 +305,40 @@ void siklusProteksi(uint32_t now) {
     Ia = pzem.current(); P = pzem.power();
     En = pzem.energy(); Frek = pzem.frequency(); Pf = pzem.pf();
   }
-  bool pzemOK = isfinite(Ia) && isfinite(P) && isfinite(En) &&
-                isfinite(Frek) && Frek > 0 && isfinite(Pf);
+  const bool dayaOK = dayaPzemValid(Vt, Ia, P);
+  const bool pzemOK = dayaOK && dataPzemValid(En, Frek, Pf);
 #endif
+  static bool anomaliSebelumnya = false;
+  const bool anomali = !pzemOK && isfinite(P) && isfinite(Ia) && isfinite(Vt);
   if (pzemOK) {
     if (gagalPzem > 0) Serial.println("[PZEM] pembacaan kembali valid");
     gagalPzem = 0; pzemRusak = false;
     g_V = Vt; g_I = Ia; g_P = P; g_E = En; g_F = Frek; g_PF = Pf;
     energiUpdate(En);                 // kWh bulan ini / hari ini (abaikan kalau En = NAN)
   } else {
-    if (gagalPzem == 0)
-      Serial.printf("[PZEM] data tidak valid: RX=%u TX=%u V=%.1f Hz=%.1f\n",
-                    PIN_PZEM_RX, PIN_PZEM_TX, Vt, Frek);
+    // Catat juga angka rusak yang muncul saat PZEM baru kembali dari kondisi mati.
+    if (gagalPzem == 0 || (anomali && !anomaliSebelumnya))
+      Serial.printf("[PZEM] data tidak valid: RX=%u TX=%u V=%.1f I=%.3f P=%.1f Hz=%.1f PF=%.2f kWh=%.3f\n",
+                    PIN_PZEM_RX, PIN_PZEM_TX, Vt, Ia, P, Frek, Pf, En);
     // Jangan tampilkan sampel sebelumnya sebagai pengukuran terkini.
     g_V = NAN; g_I = NAN; g_P = NAN; g_E = NAN; g_F = NAN; g_PF = NAN;
     g_kwhHari = NAN; g_kwhBulan = NAN;
     if (gagalPzem < 255) gagalPzem++;
-    if (gagalPzem >= PZEM_GAGAL_MAKS) {
+    if (anomali || gagalPzem >= PZEM_GAGAL_MAKS) {
       if (!pzemRusak) kirimEvent(EV_PZEM, "PZEM tidak terbaca. Proteksi daya tidak aktif.", now);
       pzemRusak = true;
     }
   }
+  anomaliSebelumnya = anomali;
   bool kunciSemua = pzemRusak && POTONG_SAAT_PZEM_RUSAK;
 
   // ---------- 3. OVERLOAD + PRIORITAS ----------
   float batas = g_batasDaya;
   bool menunggu = (int32_t)(now - settleSampai) < 0;
 
-  if (pzemOK && !menunggu) {
+  // Daya yang masuk akal tetap dapat memicu proteksi meski data tambahan
+  // (kWh, Hz, PF) gagal. Pemulihan perlu satu sampel lengkap.
+  if (dayaOK && !menunggu) {
     if (pendingIdx >= 0) {                       // hitung perkiraan beban colokan yang baru diputus
       estBeban[pendingIdx] = max(0.0f, pSebelum - P);
       pendingIdx = -1;
@@ -344,7 +348,7 @@ void siklusProteksi(uint32_t now) {
       if (mulaiOver == 0) mulaiOver = now;
       if (P > batas * LONJAKAN_FAKTOR || overTerkonfirmasi || (now - mulaiOver) >= KONFIRMASI_MS) {
         overTerkonfirmasi = true;
-        int idx = pilihPotong();
+        int idx = pilihColokan(g_prio, g_relayOn, AksiColokan::Putus);
         if (idx >= 0) {
           shed[idx] = true;
           if (streak[idx] < 8) streak[idx]++;
@@ -364,7 +368,7 @@ void siklusProteksi(uint32_t now) {
       if (terakhirOverload != 0 && (now - terakhirOverload) > 600000) {   // 10 menit aman -> reset backoff
         for (int i = 0; i < 4; i++) streak[i] = 0;
       }
-      int pulih = pilihPulih(now, P, batas);
+      int pulih = pzemOK ? pilihPulih(now, P, batas) : -1;
       if (pulih >= 0) {
         shed[pulih] = false;
         settleSampai = now + SETTLE_MS;
@@ -378,13 +382,12 @@ void siklusProteksi(uint32_t now) {
 
   for (int i = 0; i < 4; i++) if (!izin[i] && g_relayOn[i]) setRelay(i, false);   // matikan langsung
 
-  if (now >= BOOT_TUNDA_MS) {                                                      // nyalakan satu per siklus, prioritas tinggi dulu
-    int nyalakan = -1;
+  if (now >= BOOT_TUNDA_MS) {  // nyalakan satu per siklus, angka terkecil dulu
+    bool kandidat[4];
     for (int i = 0; i < 4; i++) {
-      if (izin[i] && !g_relayOn[i]) {
-        if (nyalakan < 0 || g_prio[i] > g_prio[nyalakan]) nyalakan = i;
-      }
+      kandidat[i] = izin[i] && !g_relayOn[i];
     }
+    int nyalakan = pilihColokan(g_prio, kandidat, AksiColokan::Nyala);
     if (nyalakan >= 0) setRelay(nyalakan, true);
   }
 
@@ -433,6 +436,8 @@ void taskProteksi(void*) {
 
 // ===================== MQTT =====================
 char tAwalan[64], tStatus[72], tTelemetri[72], tKonfig[72], tEvent[72], tSet[72];
+char tTambahWifi[80];
+bool bolehTambahWifi = false;
 
 void siapkanTopik() {
   snprintf(tAwalan,    sizeof(tAwalan),    "terminalpintar/%s", DEVICE_ID);
@@ -441,6 +446,7 @@ void siapkanTopik() {
   snprintf(tKonfig,    sizeof(tKonfig),    "%s/konfig",    tAwalan);
   snprintf(tEvent,     sizeof(tEvent),     "%s/event",     tAwalan);
   snprintf(tSet,       sizeof(tSet),       "%s/set/",      tAwalan);
+  snprintf(tTambahWifi, sizeof(tTambahWifi), "%s/provision/wifi", tAwalan);
 }
 
 // angka -> teks JSON ("null" kalau NAN)
@@ -459,8 +465,13 @@ const char* teksStatus(uint8_t a) {
   }
 }
 
+void sesiWifiBaru() {
+  sesiWifi = 1U + esp_random() % 200000000U;
+  g_konfigBaru = true;
+}
+
 void kirimKonfig() {
-  String j; j.reserve(160);
+  String j; j.reserve(720);
   j += "{\"batas\":";  j += ang(g_batasDaya, 0);
   j += ",\"trip\":";   j += ang(g_suhuTrip, 0);
   j += ",\"saklar\":[";
@@ -468,6 +479,25 @@ void kirimKonfig() {
   j += "],\"prio\":[";
   for (int i = 0; i < 4; i++) { if (i) j += ','; j += (int)g_prio[i]; }
   j += "],\"mute\":"; j += g_mute ? '1' : '0';
+  int aktif = indeksWifi(WiFi.SSID());
+  if (aktif >= 0 && sesiWifi) {
+    // SSID sebagai heksadesimal agar byte tanda kutip dan karakter khusus aman di JSON.
+    const char* hex = "0123456789abcdef";
+    j += ",\"wifi\":{\"session\":"; j += sesiWifi;
+    j += ",\"current\":"; j += aktif + 1;
+    if (bolehTambahWifi) j += ",\"add\":true";
+    j += ",\"ssids\":[";
+    for (int i = 0; i < g_netCount; i++) {
+      if (i) j += ',';
+      j += '"';
+      for (const char* s = g_nets[i].ssid; *s; s++) {
+        uint8_t b = (uint8_t)*s;
+        j += hex[b >> 4]; j += hex[b & 15];
+      }
+      j += '"';
+    }
+    j += "]}";
+  }
   j += '}';
   mqtt.publish(tKonfig, j.c_str(), true);      // retained: aplikasi yang baru dibuka langsung dapat nilai terakhir
   g_konfigBaru = false;
@@ -499,12 +529,28 @@ void kirimTelemetri() {
 
 // pesan masuk dari aplikasi: <awalan>/set/...
 void onMqttPesan(char* topic, byte* payload, unsigned int len) {
-  char val[24];
-  unsigned int n = len < sizeof(val) - 1 ? len : sizeof(val) - 1;
-  memcpy(val, payload, n); val[n] = 0;
+  if (strcmp(topic, tTambahWifi) == 0) {
+    if (bolehTambahWifi && wsState == WS_TERHUBUNG &&
+        tambahWifi(prefs, g_nets, g_netCount, sesiWifi, payload, len)) {
+      sesiWifiBaru();  // Hanya gaungkan nama. Jangan putuskan Wi-Fi aktif.
+    }
+    memset(payload, 0, len);
+    return;
+  }
   size_t pjg = strlen(tSet);
   if (strncmp(topic, tSet, pjg) != 0) return;
   const char* sub = topic + pjg;
+  if (strcmp(sub, "wifi") == 0) {
+    int idx = slotWifi(payload, len, sesiWifi, g_netCount);
+    if (idx >= 0 && wsState == WS_TERHUBUNG && WiFi.SSID() != g_nets[idx].ssid) {
+      pindahWifi = idx;
+      sesiWifi = 0;
+    }
+    return;
+  }
+  char val[24];
+  unsigned int n = len < sizeof(val) - 1 ? len : sizeof(val) - 1;
+  memcpy(val, payload, n); val[n] = 0;
   float f = atof(val);
   int   v = atoi(val);
   int   i = 0;
@@ -512,7 +558,6 @@ void onMqttPesan(char* topic, byte* payload, unsigned int len) {
   if (strcmp(sub, "batas") == 0)      { g_batasDaya = constrain(f, 50.0f, 2000.0f); g_dirty = true; }
   else if (strcmp(sub, "trip") == 0)  { g_suhuTrip  = constrain(f, 40.0f, 80.0f);   g_dirty = true; }
   else if (strcmp(sub, "mute") == 0)  { g_mute = (v != 0); }
-  else if (strcmp(sub, "sim") == 0)   { g_simP = f; }
   else if (sscanf(sub, "saklar/%d", &i) == 1 && i >= 1 && i <= 4) {
     g_userOn[i - 1] = (v != 0); g_resetShed[i - 1] = true; g_dirty = true;
   } else if (sscanf(sub, "prio/%d", &i) == 1 && i >= 1 && i <= 4) {
@@ -527,6 +572,17 @@ void onMqttPesan(char* topic, byte* payload, unsigned int len) {
 int indeksWifi(const String& ssid) {
   for (int i = 0; i < g_netCount; ++i) if (ssid == g_nets[i].ssid) return i;
   return -1;
+}
+
+// Simpan nama, bukan indeks: urutan daftar dapat berubah saat jaringan dihapus.
+void ingatWifi(const String& ssid) {
+  if (wifiPilihan == ssid) return;
+  if (!ssid.length()) {
+    prefs.remove("wifiPref");
+  } else if (!prefs.putString("wifiPref", ssid)) {
+    Serial.println("[WiFi] gagal menyimpan prioritas di NVS");
+  }
+  wifiPilihan = ssid;
 }
 
 void ingatBroker(int idx, IPAddress ip) {
@@ -574,6 +630,7 @@ void mqttTugas(uint32_t now) {
     if (g_netCount > 1 && now - sejakTanpaBroker >= 45000) {
       int idx = indeksWifi(WiFi.SSID());
       if (idx >= 0) jaringanGagal |= 1U << idx;
+      wifiTujuan = "";
       mulaiSiklusWifi();
       return;
     }
@@ -589,16 +646,32 @@ void mqttTugas(uint32_t now) {
     else                       ok = mqtt.connect(DEVICE_ID, NULL, NULL, tStatus, 1, true, "offline");
     if (!ok) { netClient.stop(); Serial.printf("[MQTT] gagal, kode = %d\n", mqtt.state()); return; }
     jaringanGagal = 0;
+    wifiTujuan = "";
+    ingatWifi(WiFi.SSID());
+    sesiWifiBaru();
     Serial.println("[MQTT] TERSAMBUNG");
     char sub[80];
     snprintf(sub, sizeof(sub), "%s#", tSet);
     mqtt.subscribe(sub);
+    bolehTambahWifi = MQTT_TLS && strlen(MQTT_USER) && strlen(MQTT_PASS) &&
+                      mqtt.subscribe(tTambahWifi, 0);
     mqtt.publish(tStatus, "online", true);
     g_konfigBaru = true;
     return;
   }
   sejakTanpaBroker = now;
   mqtt.loop();
+  // Tunggu callback selesai sebelum menutup koneksi; jangan ulangi setelah putus.
+  if (pindahWifi >= 0) {
+    int idx = pindahWifi;
+    pindahWifi = -1;
+    if (!mqtt.connected()) return;
+    wifiTujuan = g_nets[idx].ssid;
+    jaringanGagal = 0;
+    mqtt.publish(tStatus, "offline", true);
+    mqtt.disconnect();
+    mulaiSiklusWifi();
+  }
 }
 
 // ===================== WI-FI (dengan perbaikan MAC board klon) =====================
@@ -619,6 +692,8 @@ void naikkanWifiDenganMac() {
 
 // ---- daftar jaringan tersimpan (memori Preferences, bertahan setelah mati listrik) ----
 void jaringanSimpan() {
+  wifiTujuan = "";
+  sesiWifiBaru();
   prefs.putUChar("nc", g_netCount);
   for (uint8_t i = 0; i < g_netCount; i++) {
     char k[8];
@@ -653,6 +728,8 @@ void jaringanMuat() {
       g_netCount = 1;
     }
   }
+  String pilihan = prefs.getString("wifiPref", "");
+  if (indeksWifi(pilihan) >= 0) wifiPilihan = pilihan;
 }
 
 void jaringanCetak() {
@@ -671,7 +748,7 @@ void buangKutip(char* s) {
   }
 }
 
-// ---- mesin status Wi-Fi: scan (tanpa memblokir) -> coba yang terkuat -> jeda -> ulang ----
+// ---- mesin status Wi-Fi: scan -> prioritas tersimpan -> alternatif -> jeda -> ulang ----
 const uint32_t WIFI_COBA_MS = 12000;      // batas waktu menunggu satu percobaan sambung
 const uint32_t WIFI_JEDA_MS = 10000;      // istirahat sebelum scan ulang kalau semua gagal
 
@@ -687,7 +764,8 @@ void mulaiSiklusWifi() {
 
 void mulaiCoba(uint32_t now) {
   Net& t = g_nets[kandidat[idxKandidat]];
-  Serial.printf("[WiFi] mencoba \"%s\" (sinyal %d dBm) ...\n", t.ssid, (int)kRssi[idxKandidat]);
+  if (kRssi[idxKandidat] == -1000) Serial.printf("[WiFi] mencoba \"%s\" langsung ...\n", t.ssid);
+  else Serial.printf("[WiFi] mencoba \"%s\" (sinyal %d dBm) ...\n", t.ssid, (int)kRssi[idxKandidat]);
   g_wifiAlasan = 0;
   WiFi.begin(t.ssid, t.pass);
   wsState = WS_COBA;
@@ -745,7 +823,8 @@ void wifiTugas(uint32_t now) {
       }
       if (n < 0) { wsState = WS_JEDA; wsMulai = now; return; }
 
-      jmlKandidat = 0;                    // jaringan tersimpan yang sedang terlihat, sinyal terbaiknya
+      const int pilih = indeksWifi(wifiTujuan.length() ? wifiTujuan : wifiPilihan);
+      jmlKandidat = 0;
       for (uint8_t k = 0; k < g_netCount; k++) {
         int32_t best = -1000;
         bool ada = false;
@@ -755,26 +834,22 @@ void wifiTugas(uint32_t now) {
             if (WiFi.RSSI(i) > best) best = WiFi.RSSI(i);
           }
         }
-        if (ada) { kandidat[jmlKandidat] = k; kRssi[jmlKandidat] = best; jmlKandidat++; }
+        // Hotspot bisa belum muncul pada pemindaian pertama setelah listrik menyala.
+        if (ada || k == pilih) {
+          kandidat[jmlKandidat] = k; kRssi[jmlKandidat] = best; jmlKandidat++;
+        }
       }
       WiFi.scanDelete();
-      for (uint8_t a = 1; a < jmlKandidat; a++) {      // urutkan: sinyal terkuat dulu
+      // Pilihan tersimpan di depan, jaringan lain diurutkan menurut RSSI.
+      for (uint8_t a = 1; a < jmlKandidat; a++) {
         int8_t kk = kandidat[a]; int32_t rr = kRssi[a]; int b = a - 1;
-        while (b >= 0 && kRssi[b] < rr) { kandidat[b + 1] = kandidat[b]; kRssi[b + 1] = kRssi[b]; b--; }
+        while (b >= 0 && kandidat[b] != pilih && (kk == pilih || kRssi[b] < rr)) {
+          kandidat[b + 1] = kandidat[b]; kRssi[b + 1] = kRssi[b]; b--;
+        }
         kandidat[b + 1] = kk; kRssi[b + 1] = rr;
       }
-      Serial.printf("[WiFi] %d jaringan terlihat, %d cocok dengan daftar tersimpan\n", n, jmlKandidat);
+      Serial.printf("[WiFi] %d jaringan terlihat, %d kandidat\n", n, jmlKandidat);
       idxKandidat = 0;
-      // Pilihan USB berlaku untuk satu pemindaian; setelahnya urutkan berdasarkan RSSI.
-      if (wifiPilihan.length()) {
-        int pilih = indeksWifi(wifiPilihan);
-        for (int i = 0; i < jmlKandidat; ++i) if (kandidat[i] == pilih) {
-          std::swap(kandidat[0], kandidat[i]);
-          std::swap(kRssi[0], kRssi[i]);
-          break;
-        }
-        wifiPilihan = "";
-      }
       while (idxKandidat < jmlKandidat && (jaringanGagal & (1U << kandidat[idxKandidat])))
         ++idxKandidat;
       if (idxKandidat == jmlKandidat) { jaringanGagal = 0; idxKandidat = 0; }
@@ -787,6 +862,11 @@ void wifiTugas(uint32_t now) {
         Serial.printf("[WiFi] gagal tersambung ke \"%s\" (alasan terakhir = %d)\n",
                       g_nets[kandidat[idxKandidat]].ssid, (int)g_wifiAlasan);
         WiFi.disconnect(false, false);
+        if (wifiTujuan.length()) {
+          wifiTujuan = "";
+          mulaiSiklusWifi();
+          break;
+        }
         idxKandidat++;
         if (idxKandidat < jmlKandidat) mulaiCoba(now);
         else { wsState = WS_JEDA; wsMulai = now; }
@@ -829,7 +909,8 @@ void perintahWifi(const char* arg) {
     if (idx < 0) { Serial.println(">> wifi belum tersimpan"); return; }
     ingatBroker(idx, ip);
     jaringanGagal = 0;
-    wifiPilihan = sep + 1;
+    wifiTujuan = "";
+    ingatWifi(sep + 1);
     Serial.println(">> wifi pilihan diterima");
     mulaiSiklusWifi();
     return;
@@ -869,6 +950,8 @@ void perintahWifi(const char* arg) {
     int idx = -1;
     for (uint8_t i = 0; i < g_netCount; i++) if (strcmp(g_nets[i].ssid, ss) == 0) idx = i;
     if (idx < 0) { Serial.printf(">> \"%s\" tidak ada di daftar (cek dengan: wifi list)\n", ss); return; }
+    if (wifiPilihan == ss) ingatWifi("");
+    jaringanGagal = 0;
     for (uint8_t i = idx; i + 1 < g_netCount; i++) g_nets[i] = g_nets[i + 1];
     g_netCount--;
     for (uint8_t i = 0; i < MAX_NETS; i++) {            // bersihkan sisa kunci lama
@@ -891,12 +974,15 @@ void perintahWifi(const char* arg) {
     wsState = WS_SCANINFO;
     wsMulai = millis();
   } else if (strcmp(cmd, "status") == 0) {
-    Serial.printf(">> wifi status=%d ssid=\"%s\" ip=%s rssi=%d mac=%s\n", (int)WiFi.status(),
-                  WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI(),
-                  WiFi.macAddress().c_str());
+    String aktif = WiFi.SSID();
+    Serial.printf(">> wifi status=%d ssid=\"%s\" ip=%s rssi=%d mac=%s prioritas=%d\n", (int)WiFi.status(),
+                  aktif.c_str(), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI(),
+                  WiFi.macAddress().c_str(), aktif.length() && prefs.getString("wifiPref", "") == aktif);
   } else if (strcmp(cmd, "connect") == 0) {
     mulaiSiklusWifi();
   } else if (strcmp(cmd, "clear") == 0) {
+    ingatWifi("");
+    jaringanGagal = 0;
     g_netCount = 0;
     for (uint8_t i = 0; i < MAX_NETS; i++) {
       char k[8];
@@ -1006,7 +1092,7 @@ void setup() {
 #endif
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqttPesan);
-  mqtt.setBufferSize(768);
+  mqtt.setBufferSize(1024);
   mqtt.setKeepAlive(30);
   mqtt.setSocketTimeout(4);
 }

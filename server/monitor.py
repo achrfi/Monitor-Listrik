@@ -9,10 +9,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import BoundedSemaphore, Condition
 
-from .protocol import CONTROL_LIMITS, decode, integer, reported
+from .protocol import CONTROL_LIMITS, decode, integer, reported, valid_network
 
 FRESH_SECONDS = 6
 CONFIRM_SECONDS = 10
+WIFI_SECONDS = 100
 HEARTBEAT = 3
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,10 @@ class ApiError(Exception):
         self.status = status
 
 
+class WriterBusy(RuntimeError):
+    """Another MQTT bridge already owns this database."""
+
+
 def stamp(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
 
@@ -31,7 +36,7 @@ class History:
     """One append-only MQTT log. No reads or writes to legacy HTTP tables."""
 
     def __init__(self, path, source):
-        self.path = Path(path)
+        self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.source = source
         with closing(sqlite3.connect(self.path)) as db:
@@ -47,6 +52,24 @@ class History:
         self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mqtt-log")
         self.slots = BoundedSemaphore(2048)
         self.tail = None
+        self._lease = None
+
+    def claim_writer(self):
+        # Keep a write reservation on a separate file, never on the live history.
+        # SQLite releases the OS lock even when the process exits unexpectedly.
+        lease = sqlite3.connect(str(self.path) + ".writer", timeout=0)
+        try:
+            lease.execute("BEGIN IMMEDIATE")
+            with closing(sqlite3.connect(self.path)) as db:
+                self.last_id = db.execute("SELECT coalesce(max(id),0) FROM mqtt_log").fetchone()[0]
+        except sqlite3.Error as exc:
+            lease.close()
+            if getattr(exc, "sqlite_errorcode", None) == 5 or str(exc) == "database is locked":
+                raise WriterBusy(
+                    "Riwayat sedang dipakai server lain. Gunakan dashboard yang sudah aktif."
+                ) from exc
+            raise
+        self._lease = lease
 
     def append(self, kind, received, body):
         # One bridge per DB. Reserve the same sortable id for SSE and HTTP before I/O.
@@ -71,6 +94,9 @@ class History:
 
     def close(self):
         self.writer.shutdown(wait=True)
+        if self._lease is not None:
+            self._lease.close()
+            self._lease = None
 
     def latest(self, kind):
         with closing(sqlite3.connect(self.path)) as db:
@@ -95,13 +121,19 @@ class History:
             db.execute("BEGIN")
             rows = db.execute(
                 """
-                SELECT id,received,json_extract(body,'$.p'),json_extract(body,'$.e')
+                SELECT id,received,json_extract(body,'$.p'),json_extract(body,'$.e'),
+                       json_extract(body,'$.t'),json_extract(body,'$.relay')
                 FROM mqtt_log WHERE source=? AND kind='telemetri' AND received>=?
                 ORDER BY received,id
             """,
                 (self.source, since),
             )
-            samples = [{"id": i, "at": stamp(at), "p": p, "e": e} for i, at, p, e in rows]
+            samples = [
+                {"id": i, "at": stamp(at), "p": p, "e": e,
+                 "t": json.loads(t) if t else [None] * 4,
+                 "relay": json.loads(relay) if relay else [None] * 4}
+                for i, at, p, e, t, relay in rows
+            ]
             rows = db.execute(
                 """
                 SELECT id,received,body FROM mqtt_log WHERE source=? AND kind='event' AND received>=?
@@ -121,6 +153,7 @@ class Monitor:
         self.broker = False
         self.status = None
         self.config = None
+        self.live_config = False
         self.sample = history.latest("telemetri")
         self.event = history.latest("event")
         self.fresh_until = None  # A persisted sample never authorizes control.
@@ -137,6 +170,8 @@ class Monitor:
             and self.status == "online"
             and self.config is not None
             and self.fresh_until is not None
+            and "wifi" not in self.deadlines
+            and "wifi_add" not in self.deadlines
         )
 
     def _snapshot(self):
@@ -167,8 +202,11 @@ class Monitor:
 
     def _lost(self):
         self.fresh_until = None
+        self.live_config = False
         for target in list(self.deadlines):
-            self._finish(target, "interrupted")
+            # A Wi-Fi switch intentionally closes MQTT. Await a new session, never resend.
+            if target != "wifi":
+                self._finish(target, "interrupted")
 
     def connection(self, connected):
         with self.changed:
@@ -215,19 +253,85 @@ class Monitor:
                 self.sample = self.history.append(suffix, received, data)
                 if self.status != "offline":
                     self.fresh_until = arrived + FRESH_SECONDS
+                    if "wifi" in self.deadlines and self.live_config and self.status == "online":
+                        wifi = (self.config or {}).get("wifi")
+                        change = self.commands["wifi"]
+                        if wifi and wifi["session"] != change["session"]:
+                            current = wifi["ssids"][wifi["current"] - 1]
+                            self._finish("wifi", "confirmed" if current == change["ssid"] else "fallback")
             elif suffix == "event":
                 self.event = self.history.append(suffix, received, data)
             else:
                 self.config = data
+                self.live_config = not retained
                 # The live echo of a retained publication has RETAIN=0. Replayed
                 # retained snapshots establish state but never acknowledge writes.
                 if not retained:
                     for target in list(self.deadlines):
+                        if target == "wifi" or target in self.inflight:
+                            continue
+                        if target == "wifi_add":
+                            change = self.commands[target]
+                            wifi = data.get("wifi")
+                            if wifi and wifi["session"] != change["session"]:
+                                saved = change["ssid"] in wifi["ssids"]
+                                self._finish(target, "confirmed" if saved else "interrupted")
+                            continue
                         value = self.commands[target]["value"]
-                        if target not in self.inflight and reported(data, target) == value:
+                        if reported(data, target) == value:
                             self._finish(target, "confirmed")
             self._notify()
             return True
+
+    def add_wifi(self, body, provision):
+        if not valid_network(body):
+            raise ApiError("Periksa nama Wi-Fi (1–32 byte) dan sandi (8–63 karakter ASCII).")
+        with self.changed:
+            self._expire()
+            if not self.ready or self.deadlines:
+                raise ApiError("Tunggu ESP32 online dan perintah lain selesai.", 409)
+            wifi = self.config.get("wifi")
+            if not wifi or not wifi.get("add"):
+                raise ApiError("Firmware ESP32 belum mendukung penambahan jaringan.", 409)
+            session, ssid = body["session"], body["ssid"]
+            if session != wifi["session"]:
+                raise ApiError("Daftar Wi-Fi berubah. Buka ulang formulir.", 409)
+            if ssid in wifi["ssids"]:
+                raise ApiError("Nama Wi-Fi sudah tersimpan.", 409)
+            if len(wifi["ssids"]) >= 8:
+                raise ApiError("Daftar Wi-Fi penuh. Hapus jaringan lewat USB.", 409)
+            # Only the public fields may enter command state, SSE frames or responses.
+            self.inflight["wifi_add"] = provision(session, ssid, body["password"])
+            self.deadlines["wifi_add"] = self.clock() + CONFIRM_SECONDS
+            change = {"session": session, "ssid": ssid, "status": "pending"}
+            self.commands["wifi_add"] = change
+            self._notify()
+            return change.copy()
+
+    def switch_wifi(self, body, publish):
+        if not (
+            isinstance(body, dict) and body.keys() == {"slot", "session"}
+            and integer(body["slot"], 1, 8) and integer(body["session"], 1, 200_000_000)
+        ):
+            raise ApiError("Pilih jaringan tersimpan dari daftar ESP32.")
+        with self.changed:
+            self._expire()
+            if not self.ready or self.deadlines:
+                raise ApiError("Tunggu perangkat online dan perintah lain selesai.", 409)
+            wifi = self.config.get("wifi")
+            slot = body["slot"]
+            if not wifi or body["session"] != wifi["session"] or slot > len(wifi["ssids"]):
+                raise ApiError("Daftar Wi-Fi berubah. Pilih ulang jaringan.", 409)
+            if slot == wifi["current"]:
+                raise ApiError("Jaringan sudah aktif.", 409)
+            publish("wifi", str(wifi["session"] * 10 + slot))
+            self.deadlines["wifi"] = self.clock() + WIFI_SECONDS
+            self.commands["wifi"] = {
+                "session": wifi["session"], "ssid": wifi["ssids"][slot - 1],
+                "value": slot, "status": "pending",
+            }
+            self._notify()
+            return self.commands["wifi"].copy()
 
     def command(self, body, publish):
         if not isinstance(body, dict) or body.keys() != {"target", "value"}:

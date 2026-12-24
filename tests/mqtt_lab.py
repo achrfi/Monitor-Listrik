@@ -17,8 +17,16 @@ from server.app import create_app
 from server.protocol import Broker
 
 OPERATOR = {"Authorization": "Bearer lab-operator"}
-CONFIG = {"batas": 900, "trip": 55, "saklar": [1, 1, 1, 1], "prio": [4, 3, 2, 1], "mute": 0}
+CONFIG = {"batas": 900, "trip": 55, "saklar": [1, 1, 1, 1], "prio": [1, 2, 3, 4], "mute": 0}
 MOSQUITTO = os.getenv("MOSQUITTO_BIN") or shutil.which("mosquitto")
+
+
+def wifi(session=123, current=1):
+    return {
+        "session": session,
+        "current": current,
+        "ssids": [s.encode().hex() for s in ("Lab A", "Lab B")],
+    }
 
 
 def telemetry(**overrides):

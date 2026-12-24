@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([int]$Port = 8080, [switch]$AllowLanDashboard)
+param([int]$Port = 8080, [switch]$AllowLanDashboard, [switch]$GantiToken, [switch]$LocalOnly)
 
 $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:LOCALAPPDATA 'MonitorListrik'
@@ -26,4 +26,5 @@ if (!$listener) {
     }
 }
 Write-Host "MQTT privat: $env:COMPUTERNAME.local:$($config.port) (TLS)"
-& (Join-Path $PSScriptRoot 'Mulai-Monitor.ps1') -Port $Port -LocalOnly:(!$AllowLanDashboard)
+& (Join-Path $PSScriptRoot 'Mulai-Monitor.ps1') -Port $Port `
+    -LocalOnly:$LocalOnly -AllowLanDashboard:$AllowLanDashboard -GantiToken:$GantiToken

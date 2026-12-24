@@ -1,16 +1,28 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
 import 'dashboard.dart';
 import 'design.dart';
+import 'hazards.dart';
 import 'history.dart';
 import 'login.dart';
+import 'mobile_alarms.dart';
 import 'settings.dart';
 
-void main() => runApp(const MonitorApp());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(
+    SystemUiOverlayStyle.light.copyWith(
+      systemNavigationBarColor: night,
+      statusBarColor: Colors.transparent,
+    ),
+  );
+  runApp(const MonitorApp());
+}
 
 class MonitorApp extends StatelessWidget {
   const MonitorApp({super.key});
@@ -39,6 +51,7 @@ class _MonitorShellState extends State<MonitorShell> {
     ),
   );
   final _token = TextEditingController();
+  final _alarms = MobileAlarms();
   MonitorApi? _api;
   MonitorState? _state;
   StreamSubscription<MonitorState>? _live;
@@ -54,6 +67,8 @@ class _MonitorShellState extends State<MonitorShell> {
   @override
   void dispose() {
     _closeStream();
+    _alarms.stop();
+    _alarms.status.dispose();
     _api?.close();
     _address.dispose();
     _token.dispose();
@@ -95,6 +110,7 @@ class _MonitorShellState extends State<MonitorShell> {
         _connectionError = null;
         _token.clear();
       });
+      unawaited(_alarms.start());
       _watchState(api);
     } on ApiException catch (error) {
       api.close();
@@ -113,6 +129,11 @@ class _MonitorShellState extends State<MonitorShell> {
 
     void reconnect([ApiException? error]) {
       if (!isCurrent()) return;
+      if (error?.status == 401) {
+        _alarms.stop();
+      } else {
+        _alarms.update(null);
+      }
       setState(
         () => _connectionError =
             error?.message ?? 'Koneksi data langsung terputus.',
@@ -129,6 +150,7 @@ class _MonitorShellState extends State<MonitorShell> {
         .listen(
           (state) {
             if (!isCurrent()) return;
+            _alarms.update(state);
             setState(() {
               _state = state;
               _streamReady = true;
@@ -153,6 +175,7 @@ class _MonitorShellState extends State<MonitorShell> {
 
   void _disconnect() {
     _closeStream();
+    _alarms.stop();
     _api?.close();
     setState(() {
       _api = null;
@@ -163,7 +186,7 @@ class _MonitorShellState extends State<MonitorShell> {
     });
   }
 
-  Future<void> _command(String target, int value) async {
+  Future<void> _command(String target, int value, {int? wifiSession}) async {
     final api = _api;
     if (api == null ||
         !_streamReady ||
@@ -175,7 +198,11 @@ class _MonitorShellState extends State<MonitorShell> {
     }
     setState(() => _sending.add(target));
     try {
-      await api.command(target, value);
+      if (target == 'wifi' && wifiSession != null) {
+        await api.switchWifi(wifiSession, value);
+      } else {
+        await api.command(target, value);
+      }
     } on ApiException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -186,124 +213,271 @@ class _MonitorShellState extends State<MonitorShell> {
     }
   }
 
+  void _select(int page) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _page = page);
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = _state;
-    final live = _connectionError == null && _streamReady;
-    final wide = MediaQuery.sizeOf(context).width >= 900;
-    final enabled = live && state?.ready == true;
-    const labels = ['Ringkasan', 'Colokan', 'Riwayat', 'Pengaturan'];
-    final tabs = [
-      for (var i = 0; i < labels.length; i++)
-        TabLink(
-          labels[i],
-          selected: _page == i,
-          compact: !wide,
-          onPressed: () => setState(() => _page = i),
+    if (state == null) {
+      return Scaffold(
+        body: SafeArea(
+          child: Login(
+            token: _token,
+            address: _address,
+            connecting: _connecting,
+            error: _loginError,
+            connect: _connect,
+          ),
         ),
+      );
+    }
+    final live = _connectionError == null && _streamReady;
+    final enabled = live && state.ready;
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 640;
+    final alarm = state.sample?['alarm'] as int?;
+    final risk = live ? Hazards.from(state) : Hazards.clear;
+    final stale = state.sample != null && !(live && state.online);
+    final wide =
+        width >= 920 && MediaQuery.textScalerOf(context).scale(15) <= 18;
+    final gap = width >= 680 ? 32.0 : 16.0;
+    const labels = ['Ringkasan', 'Colokan', 'Riwayat', 'Pengaturan'];
+    const icons = [
+      Icons.home_outlined,
+      Icons.power_outlined,
+      Icons.insert_chart_outlined,
+      Icons.settings_outlined,
     ];
-    final gap = wide ? 32.0 : 16.0;
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Container(
-              alignment: Alignment.center,
-              padding: EdgeInsets.symmetric(horizontal: gap, vertical: 8),
-              decoration: const BoxDecoration(border: Border(bottom: rule)),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 960),
-                child: Row(
-                  children: [
-                    Image.asset(
-                      'assets/bolt.png',
-                      width: 32,
-                      height: 32,
-                      excludeFromSemantics: true,
-                    ),
-                    const SizedBox(width: 12),
-                    const Expanded(
-                      child: Text('Monitor Listrik', style: heading),
-                    ),
-                    if (state == null)
-                      TextButton(
-                        onPressed: () => showGuide(context),
-                        child: Text(
-                          MediaQuery.sizeOf(context).width < 360
-                              ? '[?]'
-                              : '[?] Panduan',
-                          semanticsLabel: 'Panduan koneksi',
-                        ),
-                      )
-                    else ...[
-                      if (wide) ...tabs,
-                      if (wide) const SizedBox(width: 12),
-                      FilledButton(
-                        onPressed: _sending.isNotEmpty ? null : _disconnect,
-                        child: const Text('Keluar'),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            if (!wide && state != null)
-              Wrap(alignment: WrapAlignment.center, children: tabs),
+    final navigation = Row(
+      children: [
+        for (var i = 0; i < labels.length; i++)
+          if (wide)
+            TabLink(
+              labels[i],
+              selected: _page == i,
+              onPressed: () => _select(i),
+            )
+          else
             Expanded(
-              child: SingleChildScrollView(
-                key: ValueKey(state == null ? -1 : _page),
-                padding: EdgeInsets.symmetric(
-                  horizontal: gap,
-                  vertical: state == null && wide ? 56 : 24,
-                ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 960),
-                    child: state == null
-                        ? Login(
-                            token: _token,
-                            address: _address,
-                            connecting: _connecting,
-                            error: _loginError,
-                            connect: _connect,
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              ConnectionLine(state: state, live: live),
-                              if (_connectionError != null)
-                                Text(
-                                  _connectionError!,
-                                  style: const TextStyle(color: danger),
-                                ),
-                              const SizedBox(height: 16),
-                              switch (_page) {
-                                1 => Outlets(
-                                  state: state,
-                                  enabled: enabled,
-                                  send: _command,
-                                  sending: _sending,
-                                ),
-                                2 => HistoryPage(
-                                  api: _api!,
-                                  state: state,
-                                  live: live,
-                                ),
-                                3 => SettingsForm(
-                                  state: state,
-                                  enabled: enabled,
-                                  send: _command,
-                                  sending: _sending,
-                                ),
-                                _ => Dashboard(state: state),
-                              },
-                            ],
+              child: Semantics(
+                selected: _page == i,
+                button: true,
+                label: labels[i],
+                excludeSemantics: true,
+                onTap: () => _select(i),
+                child: InkWell(
+                  onTap: () => _select(i),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(3, 11, 3, 10),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          icons[i],
+                          size: 24,
+                          color: _page == i ? amber : mutedInk,
+                        ),
+                        const SizedBox(height: 4),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            labels[i],
+                            style: caption.copyWith(
+                              fontSize: 12,
+                              color: _page == i ? amber : mutedInk,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ],
+      ],
+    );
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return Scaffold(
+      bottomNavigationBar: wide || keyboard
+          ? null
+          : Material(
+              color: surface,
+              child: SafeArea(
+                top: false,
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(border: Border(top: rule)),
+                  child: navigation,
+                ),
+              ),
+            ),
+      body: SafeArea(
+        bottom: wide,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1144),
+            child: Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    gap,
+                    wide ? 17 : 6,
+                    gap,
+                    wide ? 14 : 4,
+                  ),
+                  child: Row(
+                    children: [
+                      const BrandMark(),
+                      const SizedBox(width: 11),
+                      if (compact)
+                        Expanded(child: PageTitle(labels[_page]))
+                      else
+                        Expanded(
+                          child: Text(
+                            'Monitor Listrik',
+                            style: heading.copyWith(
+                              fontSize: 19,
+                              letterSpacing: -.65,
+                            ),
+                          ),
+                        ),
+                      if (wide) ...[navigation, const SizedBox(width: 32)],
+                      if (stale || (alarm ?? 0) > 0 || risk.active)
+                        Icon(
+                          stale
+                              ? Icons.cloud_off_outlined
+                              : Icons.warning_amber_rounded,
+                          semanticLabel: stale
+                              ? 'Data kedaluwarsa'
+                              : risk.active
+                              ? risk.title
+                              : 'Alarm aktif: $alarm',
+                          color:
+                              stale ||
+                                  (risk.hot == 0 &&
+                                      risk.level < 2 &&
+                                      (alarm ?? 0) <= 2)
+                              ? amber
+                              : danger,
+                        ),
+                      IconButton(
+                        tooltip: 'Keluar',
+                        onPressed: _sending.isEmpty ? _disconnect : null,
+                        icon: const Icon(
+                          Icons.logout_rounded,
+                          color: mutedInk,
+                          size: 22,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (wide) const Divider(height: 1),
+                Expanded(
+                  child: SingleChildScrollView(
+                    key: ValueKey(_page),
+                    padding: EdgeInsets.fromLTRB(gap, wide ? 24 : 6, gap, 32),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          runSpacing: 6,
+                          spacing: 12,
+                          children: [
+                            if (!compact) PageTitle(labels[_page]),
+                            ConnectionLine(state: state, live: live),
+                          ],
+                        ),
+                        if (_connectionError != null)
+                          Text(
+                            _connectionError!,
+                            style: caption.copyWith(color: danger),
+                          ),
+                        const SizedBox(height: 16),
+                        AlarmLine(state: state, live: live, risk: risk),
+                        if (MobileAlarms.supported &&
+                            (_page == 3 || _page == 0))
+                          ValueListenableBuilder<String>(
+                            valueListenable: _alarms.status,
+                            builder: (context, status, _) {
+                              if (status == 'starting' ||
+                                  status == 'stopped' ||
+                                  (_page == 0 && status == 'on')) {
+                                return const SizedBox.shrink();
+                              }
+                              final label = switch (status) {
+                                'on' =>
+                                  'Alarm HP aktif · Daya ≥ ${Hazards.warningPercent}% atau suhu mencapai batas.',
+                                'quiet' =>
+                                  'Suara alarm HP dinonaktifkan di Android.',
+                                'blocked' => 'Notifikasi bahaya diblokir. Izinkan notifikasi di Android.',
+                                _ => 'Alarm HP belum aktif. Buka pengaturan dan kembali ke aplikasi.',
+                              };
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 14),
+                                child: Panel(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: IconLabel(
+                                          icon: Icons.notifications_outlined,
+                                          color: status == 'on'
+                                              ? success
+                                              : amber,
+                                          label: label,
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: _alarms.settings,
+                                        child: const Text('Atur'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        switch (_page) {
+                          1 => Outlets(
+                            api: _api!,
+                            live: live,
+                            state: state,
+                            enabled: enabled,
+                            send: _command,
+                            sending: _sending,
+                          ),
+                          2 => HistoryPage(
+                            api: _api!,
+                            state: state,
+                            live: live,
+                          ),
+                          3 => SettingsForm(
+                            api: _api!,
+                            state: state,
+                            live: live,
+                            enabled: enabled,
+                            send: _command,
+                            sending: _sending,
+                          ),
+                          _ => Dashboard(
+                            state: state,
+                            live: live,
+                            select: _select,
+                          ),
+                        },
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
