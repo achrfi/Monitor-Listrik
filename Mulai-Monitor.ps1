@@ -5,7 +5,24 @@ $ErrorActionPreference = 'Stop'
 $private = Join-Path $env:LOCALAPPDATA 'MonitorListrik\private'
 $cert = Join-Path $private 'dashboard.pem'
 $key = Join-Path $private 'dashboard.key'
-$https = $Port -eq 8080 -and (Test-Path -LiteralPath $cert) -and (Test-Path -LiteralPath $key)
+$httpsPort = $null
+
+function Find-HttpsPort([ipaddress]$Address) {
+    # Windows can reserve ports that do not appear in Get-NetTCPConnection.
+    foreach ($candidate in 8443, 18443, 28443, 38443) {
+        $socket = [System.Net.Sockets.Socket]::new('InterNetwork', 'Stream', 'Tcp')
+        try {
+            $socket.ExclusiveAddressUse = $true
+            $socket.Bind([System.Net.IPEndPoint]::new($Address, $candidate))
+            return $candidate
+        } catch [System.Net.Sockets.SocketException] {
+            if ($_.Exception.ErrorCode -notin 10013, 10048) { throw }
+        } finally {
+            $socket.Dispose()
+        }
+    }
+    throw 'Semua port HTTPS (8443, 18443, 28443, 38443) sedang dipakai atau dicadangkan Windows.'
+}
 
 function Show-DashboardAddress([bool]$Lan) {
     Write-Host "Dashboard di laptop: http://127.0.0.1:$Port/"
@@ -14,8 +31,8 @@ function Show-DashboardAddress([bool]$Lan) {
         return
     }
     Write-Host 'Dashboard memakai HTTP di semua antarmuka IPv4. Gunakan jaringan tepercaya.'
-    if ($https) {
-        Write-Host "Tambah Wi-Fi dari HP: https://$env:COMPUTERNAME.local:8443/"
+    if ($httpsPort) {
+        Write-Host "Tambah Wi-Fi dari HP: https://$env:COMPUTERNAME.local:$httpsPort/"
         Write-Host 'Gunakan sertifikat CA dari laptop. Jangan abaikan peringatan sertifikat.'
     }
     $addresses = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
@@ -23,7 +40,7 @@ function Show-DashboardAddress([bool]$Lan) {
         ForEach-Object { $_.IPv4Address.IPAddress }
     foreach ($ip in $addresses) {
         Write-Host "HP di jaringan yang sama: http://${ip}:$Port/"
-        if ($https) { Write-Host "HTTPS jika IP ada di sertifikat: https://${ip}:8443/" }
+        if ($httpsPort) { Write-Host "HTTPS jika IP ada di sertifikat: https://${ip}:$httpsPort/" }
     }
     if (!$addresses) { Write-Host "Untuk HP, pakai IP Wi-Fi laptop dan port $Port." }
 }
@@ -48,6 +65,9 @@ try {
             throw "Port $Port dipakai proses lain atau server tanpa dukungan berkas token. Token tidak diubah."
         }
         Write-Host "Dashboard sudah aktif (PID $($listener.OwningProcess))."
+        if ($process.CommandLine -match '\s--https-port\s+"?(\d+)"?(?:\s|$)') {
+            $httpsPort = [int]$Matches[1]
+        }
         $lanActive = $listener.LocalAddress -in '0.0.0.0', '::'
         Show-DashboardAddress $lanActive
         if ($lanActive -ne (!$LocalOnly)) {
@@ -91,8 +111,12 @@ try {
 
     $bindAddress = if ($LocalOnly) { '127.0.0.1' } else { '0.0.0.0' }
     $tlsArgs = @()
-    if ($https) {
-        $tlsArgs = @('--https-port', '8443', '--cert', $cert, '--key', $key)
+    if ($Port -eq 8080 -and (Test-Path -LiteralPath $cert) -and (Test-Path -LiteralPath $key)) {
+        $httpsPort = Find-HttpsPort $bindAddress
+        if ($httpsPort -ne 8443) {
+            Write-Warning "Port 8443 tidak tersedia. Dashboard memakai HTTPS di port $httpsPort."
+        }
+        $tlsArgs = @('--https-port', "$httpsPort", '--cert', $cert, '--key', $key)
     }
     Show-DashboardAddress (!$LocalOnly)
     & $python -m server --host $bindAddress --port $Port @tokenArgs @tlsArgs

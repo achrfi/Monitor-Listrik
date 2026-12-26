@@ -51,9 +51,10 @@ class MainActivity : FlutterActivity() {
                     startActivity(intent)
                     result.success(null)
                 }
-                "update" -> {
+                "update", "budget" -> {
                     if (running) {
                         startService(Intent(this, AlarmService::class.java)
+                            .setAction(call.method)
                             .putExtra("online", call.argument<Boolean>("online") == true)
                             .putExtra("ring", call.argument<Boolean>("ring") == true)
                             .putExtra("title", call.argument<String>("title"))
@@ -110,6 +111,7 @@ class MainActivity : FlutterActivity() {
         running = false
         stopService(Intent(this, AlarmService::class.java))
         getSystemService(NotificationManager::class.java).cancel(AlarmService.ALERT_ID)
+        getSystemService(NotificationManager::class.java).cancel(AlarmService.BUDGET_ID)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

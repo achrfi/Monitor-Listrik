@@ -63,6 +63,12 @@ class Broker:
         return cls(**data)
 
 
+class ApiError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
 def integer(value, low, high):
     return type(value) is int and low <= value <= high
 

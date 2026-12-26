@@ -7,9 +7,26 @@ Flutter Web dan Android menampilkan satu terminal ESP32 melalui **ESP32 ↔ brok
 1. Buka **Ringkasan**. Cek koneksi, waktu pembaruan, alarm, lalu bandingkan daya total dengan batas ESP32. Jika pembacaan PZEM gagal, jangan mengandalkan proteksi daya.
 2. Pilih **Kelola** untuk melihat izin saklar, keluaran relay dan riwayat suhu tiap colokan. Saat alarm suhu tinggi, Ringkasan menampilkan nomor dan suhu colokan yang terukur mencapai batas.
 3. Pilih **Riwayat** untuk membandingkan nilai terakhir, minimum dan maksimum selama 1, 6 atau 24 jam. Tab **Daya**, **Energi** dan **Suhu** memakai skala dan kursor bersama. Pada tab Suhu, pilih satu colokan untuk grafik tunggal atau ketuk lagi untuk membandingkan keempat probe dengan warna dan bentuk penanda berbeda (lingkaran, kotak, segitiga, belah ketupat). Ketuk atau geser grafik untuk membaca nilai pada waktu tertentu, lalu tekan **Ke terbaru**. Garis terputus saat nilai kosong (`—`) atau jeda antarsampel mencapai 6 detik. Grafik energi memakai skala yang mengikuti rentang kWh kumulatif.
-4. Buka **Pengaturan** untuk mengubah batas, prioritas, buzzer dan Wi-Fi. Saat pembacaan kedaluwarsa, ikon awan terputus tetap terlihat di bagian atas dan kontrol terkunci.
+4. Buka **Biaya** (di layar lebar **Manajemen Listrik**) untuk mengatur tarif, mencatat pembelian token dan memantau anggaran terminal.
+5. Buka **Pengaturan** untuk mengubah batas, prioritas, buzzer dan Wi-Fi. Saat pembacaan kedaluwarsa, ikon awan terputus tetap terlihat di bagian atas dan kontrol terkunci.
 
 Desain antarmuka mengikuti tata letak dan palet [Smart Home App](https://getdesign.md/mobile-app-templates/smart-home-app), dengan pembacaan terhadap batas dari [Health Tracker App](https://getdesign.md/mobile-app-templates/health-tracker-app) di getdesign.md. Warna dan isi teks antarmuka dipertahankan dari iterasi sebelumnya: kuning amber untuk kontrol aktif dan daya, biru untuk suhu, hijau untuk status normal, dan merah koral untuk bahaya. Gaya grafik tetap memakai skala baru, kursor, legenda, tab Suhu, serta empat warna dan bentuk penanda probe (lingkaran, kotak, segitiga, belah ketupat) pada legenda, garis dan kursor; garis energi memakai ungu pada grafik. Angka suhu tiap colokan dan garis batas di kartu colokan memakai warna probe yang sama dengan grafik suhu (biru, pink, hijau, oranye). Navigasi ada di bawah pada HP dan di atas pada layar lebar. Ilustrasi lampu digambar di Flutter. Font Manrope dan JetBrains Mono tersedia lokal di `app/assets/fonts/`.
+
+### Manajemen Listrik
+
+Setelah memperbarui backend, hentikan proses dashboard lama dengan Ctrl+C dan jalankan `Mulai-Privat.cmd` lagi. Gunakan build Web atau APK terbaru. Data biaya, anggaran dan pembelian disimpan di SQLite per sumber perangkat dan dibagikan ke semua operator yang masuk ke server tersebut.
+
+1. Buka **Biaya → Atur biaya**. Pilih **Pascabayar** untuk mengisi tarif Rp/kWh, misalnya `1444,70`, atau **Prabayar** untuk menggunakan harga efektif isi ulang terakhir. Masukkan angka tanpa pemisah ribuan.
+2. Isi anggaran bulanan dalam rupiah atau kosongkan untuk menonaktifkan peringatan. Simpan. Anggaran hanya berlaku untuk pemakaian empat colokan terminal.
+3. Untuk prabayar, segera setelah mengisi meter PLN, pilih **Catat isi ulang**. Masukkan nominal yang dibayar dan kWh yang diterima sesuai struk. Jangan masukkan kode token. ESP32 harus siap dan PZEM harus terbaca agar server dapat menyimpan angka kWh kumulatif sebagai patokan. Riwayat pembelian tetap ada saat berganti mode.
+
+Manajemen Listrik menampilkan kWh hingga tiga angka desimal dan menyembunyikan nol di akhir pecahan. Contohnya, `1300,000` tampil sebagai `1300 kWh` dan `65,500` sebagai `65,5 kWh`. Nilai yang tersimpan tetap sama.
+
+Biaya hari ini dan bulan ini adalah kWh terlapor ESP32 (WIB) dikali tarif aktif. Mengubah tarif atau mencatat token baru menghitung ulang estimasi periode tersebut. Tarif prabayar = nominal dibayar dibagi kWh yang diterima. Biaya sejak isi ulang dihitung dari selisih energi kumulatif terhadap patokan terakhir. Persentase membandingkan selisih ini dengan energi pembelian terakhir dan bisa melebihi 100%. **Aplikasi tidak membaca saldo meter PLN atau beban di luar terminal.** Jika angka PZEM turun, perbandingan sejak isi ulang dihentikan sampai pencatatan berikutnya.
+
+Mulai tanggal 4, rata-rata harian dihitung dari `(kWh bulan ini − kWh hari ini) ÷ jumlah hari yang telah selesai`. Prediksi memakai rata-rata itu untuk setiap hari tersisa. Untuk hari ini digunakan nilai terbesar antara rata-rata dan konsumsi yang sudah terukur. Perkiraan mengasumsikan pencatatan sejak awal bulan dan pola pemakaian yang serupa; pemasangan di tengah bulan atau reset sensor dapat membuatnya kurang akurat. Hasilnya adalah estimasi biaya energi terminal, tanpa penambahan pajak, biaya tetap atau biaya layanan. Data yang hilang atau kedaluwarsa ditampilkan sebagai `—`.
+
+Indikator anggaran berubah kuning pada 75%. Peringatan muncul saat prediksi melebihi anggaran, lalu saat biaya terukur mencapai 90% dan 100%. Web menampilkan peringatan di layar. APK memakai kanal **Anggaran listrik terminal** yang terpisah dari alarm bahaya, sekali per kondisi selama sesi untuk bulan dan anggaran yang sama. Peringatan biaya tidak mengubah relay, buzzer, atau batas proteksi.
 
 ### Notifikasi bahaya di Android
 
@@ -75,9 +92,11 @@ ESP32 menyimpan maksimal delapan jaringan. Aplikasi menolak SSID duplikat agar s
 
 Pada laptop yang sudah disiapkan, salin **hanya** sertifikat publik `server\data\Monitor-Listrik-CA.crt` langsung dari laptop ke HP melalui jalur tepercaya. Jangan pindahkan berkas `.key`, kredensial broker atau folder `private`. Pemasangan CA memberi kepercayaan pada sertifikat yang ditandatangani CA tersebut; lakukan hanya pada perangkat milik sendiri jika Anda mempercayai pengelolanya. Alternatifnya, gunakan form di laptop tanpa memasang CA di HP.
 
-Di Android, gunakan menu keamanan **Instal sertifikat → Sertifikat CA** (nama menu bergantung pada perangkat). Buka alamat `https://<nama-laptop>.local:8443/` dari terminal di browser HP, atau gunakan IP laptop jika tercantum dalam sertifikat. Gunakan Wi-Fi yang sama. Jangan lanjut jika muncul peringatan sertifikat. HTTP lewat LAN tetap tersedia untuk pemantauan di jaringan tepercaya, tetapi token operator tidak terenkripsi melalui HTTP. Form sandi hanya tersedia melalui HTTPS atau loopback laptop.
+Di Android, gunakan menu keamanan **Instal sertifikat → Sertifikat CA** (nama menu bergantung pada perangkat). Buka alamat HTTPS yang tercetak di terminal, termasuk nomor port, misalnya `https://<nama-laptop>.local:18443/`. IP laptop juga dapat digunakan jika tercantum dalam sertifikat. Gunakan Wi-Fi yang sama. Jangan lanjut jika muncul peringatan sertifikat. HTTP lewat LAN tetap tersedia untuk pemantauan di jaringan tepercaya, tetapi token operator tidak terenkripsi melalui HTTP. Form sandi hanya tersedia melalui HTTPS atau loopback laptop.
 
-Peluncur di port 8080 juga membuka HTTPS di 8443 jika `%LOCALAPPDATA%\MonitorListrik\private\dashboard.pem` dan `dashboard.key` tersedia. `-LocalOnly` membatasi kedua listener ke loopback. Untuk instalasi lain, gunakan sertifikat server dengan nama DNS/IP laptop di SAN dan kunci privat terpisah dari broker. Salin sertifikat CA publik yang sesuai ke HP. Perbarui sertifikat jika kedaluwarsa atau nama laptop berubah. Untuk peluncuran manual, sertakan `--https-port 8443 --cert <sertifikat> --key <kunci>` bersama argumen `python -m server`. Kedua listener berbagi satu proses, satu penulis SQLite, dan satu koneksi MQTT.
+Saat memakai port HTTP 8080, peluncur juga membuka HTTPS jika `%LOCALAPPDATA%\MonitorListrik\private\dashboard.pem` dan `dashboard.key` tersedia. Jika Windows mencadangkan port 8443 (`WinError 10013`) atau port sedang dipakai, peluncur mencoba 18443, 28443, lalu 38443. Jalankan `.\Mulai-Privat.cmd` kembali untuk melihat alamat aktif. `-LocalOnly` membatasi kedua listener ke loopback.
+
+Untuk instalasi lain, gunakan sertifikat server dengan nama DNS/IP laptop di SAN dan kunci privat terpisah dari broker. Salin sertifikat CA publik yang sesuai ke HP. Perbarui sertifikat jika kedaluwarsa atau nama laptop berubah. Untuk peluncuran manual, sertakan `--https-port <port-tersedia> --cert <sertifikat> --key <kunci>` bersama argumen `python -m server`. Kedua listener berbagi satu proses, satu penulis SQLite, dan satu koneksi MQTT.
 
 ### Pindah Wi-Fi tanpa USB
 
@@ -158,6 +177,9 @@ Semua `/api/` memerlukan `Authorization: Bearer <token operator>`.
 | --- | --- |
 | `GET /api/state` | Snapshot saat masuk. |
 | `GET /api/state/stream` | SSE: snapshot awal lalu pembaruan langsung. Maksimum 8 penampil. Heartbeat saat idle; nonaktifkan buffering jika memakai proxy. |
+| `POST /api/billing` | `revision` dari `state.billing`, `mode` (`postpaid`/`prepaid`), `rate_cents` (seperseratus rupiah/kWh, boleh `null` pada prabayar), `budget` (rupiah atau `null`). |
+| `GET /api/billing/purchases` | Riwayat pembelian terbaru dahulu, waktu WIB, nominal rupiah dan energi Wh. |
+| `POST /api/billing/purchases` | `revision`, `amount` (rupiah), `wh` (Wh). Server menentukan patokan dari PZEM. Versi lama ditolak dengan 409 agar tidak tercatat dua kali. |
 | `GET /api/history?hours=1` | Sampel dan kejadian untuk 1/6/24 jam. Grafik kemudian diperbarui lewat SSE. |
 | `POST /api/commands` | JSON seperti `{"target":"prio/3","value":7}`. HTTP 202 berarti menunggu konfirmasi. |
 | `POST /api/wifi` | JSON `{"session":123,"slot":2}` dengan sesi dari `konfig.wifi` dan nomor slot 1–8. HTTP 202 berarti ESP32 belum terverifikasi di jaringan tujuan. |
@@ -177,9 +199,24 @@ Relay aktif HIGH untuk colokan 1–4: GPIO 25/26/27/33. Empat DS18B20 berbagi GP
 
 `terminal_pintar/validasi_pzem.h` memeriksa jangkauan PZEM-004T v3 dan konsistensi daya aktif terhadap tegangan × arus. Bacaan daya yang tidak masuk akal tidak boleh memicu alarm beban atau masuk ke estimasi pemulihan colokan. Data listrik yang tidak valid ditampilkan sebagai `—`. Jika angkanya tidak masuk akal, firmware memberi alarm PZEM; jika sensor tidak merespons, ambangnya 10 kali gagal berturut-turut. Batas beban pengguna tetap terpisah dari jangkauan sensor. Jangan mengandalkan proteksi daya saat sensor bermasalah. Riwayat kejadian lama tetap tersimpan setelah alarm aktif hilang.
 
-## Demo daya dan suhu di emulator
+## Emulator Android tanpa simulasi
 
-Dari Windows, jalankan `.\Demo-Skenario.cmd` atau klik dua kali berkas tersebut. Prasyaratnya: `.venv` sudah disiapkan oleh `Mulai-Privat.cmd`, APK release ada di `app\build\app\outputs\flutter-apk\app-release.apk`, AVD `Monitor_Listrik` berukuran 1080×2280 tersedia, dan Mosquitto portabel sudah terpasang. Jika emulator belum berjalan, skrip menyalakannya dengan jendela dan audio aktif. Jika emulator sudah berjalan, skrip memakai emulator yang terdeteksi.
+Klik dua kali `Mulai-Emulator.cmd` di Windows. Peluncur membuka AVD `Monitor_Listrik` di `emulator-5564`, lalu membandingkan SHA-256 APK terpasang dengan `app\build\app\outputs\flutter-apk\app-release.apk`. Jika aplikasi belum ada atau isi APK berbeda, peluncur memasang build lokal tanpa menghapus data aplikasi. Setelah pembaruan, masuk kembali jika diminta. Jika APK sama, peluncur langsung membuka aplikasi dan mempertahankan sesi yang masih aktif.
+
+Peluncur tidak membuat build, membaca token, atau menjalankan server. Setelah mengubah kode Flutter, jalankan `flutter build apk --release` dari folder `app` sebelum membuka emulator. Jika APK lokal tidak tersedia, peluncur memberi peringatan dan membuka aplikasi yang sudah terpasang.
+
+- `.\Mulai-Emulator.cmd -EmulatorOnly` membuka Android saja.
+- `.\Mulai-Emulator.cmd -UpdateApk` memaksa pemasangan ulang APK lokal meskipun isinya sama.
+
+Sebaiknya tutup emulator demo lebih dulu. Jika ada emulator lain saat jendela baru dibuka, peluncur menggunakan mode `-read-only` sehingga perubahan di Android selama sesi itu hilang saat jendela ditutup.
+
+Untuk memantau perangkat asli, jalankan `Mulai-Privat.cmd` jika server belum aktif. Di layar login emulator, ganti **Alamat server** menjadi `http://10.0.2.2:8080` dan masukkan token operator dari `server\data\operator.txt`. `10.0.2.2` mengarah ke laptop dari emulator Android dan tetap sama saat Wi-Fi laptop berubah. ESP32 tetap perlu terhubung ke broker. Perintah yang diberikan setelah login dapat mengendalikan perangkat fisik.
+
+## Demo daya, suhu dan biaya listrik di emulator
+
+Dari Windows, jalankan `.\Demo-Skenario.cmd` atau klik dua kali berkas tersebut. Prasyaratnya: `.venv` sudah disiapkan oleh `Mulai-Privat.cmd`, APK release ada di `app\build\app\outputs\flutter-apk\app-release.apk`, AVD `Monitor_Listrik` berukuran 1080×2280 tersedia, dan Mosquitto portabel sudah terpasang. Skrip memakai AVD yang sesuai di `emulator-5562` atau membuka jendela demo baru dengan audio aktif. Port `5564` khusus untuk emulator biasa.
+
+Jika emulator biasa sudah aktif, demo baru memakai profil terpisah `Monitor_Listrik_Demo` di `%LOCALAPPDATA%\MonitorListrik\demo-avd`. Skrip hanya menyalin konfigurasi perangkat virtual. Menjalankan dua emulator sekaligus membutuhkan RAM dan ruang penyimpanan tambahan.
 
 Skrip memasang ulang APK, menghapus data aplikasi uji, login ke backend laboratorium lewat ADB reverse, lalu menjalankan broker MQTT dan SQLite sementara di loopback. Data asli, token operator, dan ESP32 fisik tidak disentuh. Setelah masuk menu, pilih skenario:
 
@@ -189,15 +226,26 @@ Skrip memasang ulang APK, menghapus data aplikasi uji, login ke backend laborato
 | `2` | Daya berlebih 990 W dari batas 900 W. |
 | `3` | Suhu 49,5 °C pada Colokan 3 dan 4; hanya garis batas visual yang hampir penuh. |
 | `4` | Suhu 58 °C dan 62 °C; alarm suhu, bunyi, getaran, dan relay Colokan 3–4 tampil OFF dari telemetri sintetis. |
-| `5` | Reset ke 330 W dan suhu normal. |
-| `6` | Demo lengkap berurutan. |
+| `5` | Kembali ke 330 W, suhu normal dan awal bulan tanpa peringatan biaya. |
+| `6` | Demo lengkap berurutan: daya, suhu, lalu biaya prabayar. |
 | `7` / `8` | Buka atau tutup panel notifikasi emulator. |
 | `9` | Simpan tangkapan layar, log notifikasi, dan log getaran skenario aktif. |
+| `10` | Anggaran 75%: Rp112.500. Indikator kuning, tanpa notifikasi. |
+| `11` | Terpakai Rp130.500. Prediksi Rp157.500 memicu **Prediksi melebihi anggaran**. |
+| `12` | Anggaran 90%: Rp135.000. Notifikasi **Anggaran hampir habis**. |
+| `13` | Anggaran 100%: Rp150.000. Notifikasi **Batas anggaran tercapai**. |
+| `14` | Demo biaya prabayar otomatis: keempat tahap, panel notifikasi dan tangkapan layar. |
 | `0` | Keluar. |
+
+Untuk langsung melihat **Manajemen Listrik**, pilih `14`. Skrip membuka tab **Biaya** dan mencatat pembelian simulasi Rp150.000 untuk 100 kWh. Pilihan `10`–`13` menjalankan masing-masing tahap dalam mode pascabayar. Kedua mode memakai tarif Rp1.500/kWh dan anggaran Rp150.000. Selama demo biaya, daya tetap 330 W dan suhu normal. Notifikasi **Anggaran listrik terminal** terpisah dari alarm bahaya. Gunakan `7` untuk memeriksa panel secara manual dan `8` untuk menutupnya.
+
+Setiap pilihan biaya memulai ulang simulasi bulan dan anggaran agar notifikasi dapat diputar ulang. Satu putaran otomatis menambahkan satu pembelian ke riwayat sementara. Nominal, pembelian, dan pengaturan demo hanya berlaku di laboratorium. Biarkan aplikasi di layar utama tanpa dialog selama perpindahan tab otomatis.
 
 Telemetri terakhir dikirim ulang tiap dua detik selama skrip terbuka agar tampilan tidak kedaluwarsa. Bukti tersimpan di `logs\demo-skenario\<waktu>\`. Setelah skrip ditutup, aplikasi tetap terhubung ke backend laboratorium yang sudah berhenti; untuk kembali ke server asli, keluar akun lalu login ulang di APK. Suara alarm mengikuti volume emulator dan Windows, sedangkan getaran fisik tidak dapat dirasakan pada emulator.
 
 ## Verifikasi lokal tanpa perangkat
+
+Dari folder `app`, jalankan `dart analyze lib test`, `dart test/costs_check.dart`, `dart test/hazards_check.dart` dan `dart test/series_check.dart`. Uji biaya memeriksa format rupiah, masukan desimal dan pencegahan notifikasi berulang. Uji Python di bawah mencakup perhitungan, pergantian bulan, penyimpanan pembelian, reset PZEM dan penolakan formulir ganda.
 
 Kompilasi `tests/test_pzem.cpp`, `tests/test_prioritas.cpp` dan `tests/test_pilihan_wifi.cpp` secara terpisah dengan kompiler C++11 dan jalankan ketiga hasilnya. Uji mencakup validasi pengukuran PZEM, urutan pemutusan dan penyalaan, angka prioritas yang sama, colokan yang tidak memenuhi syarat, serta validasi sesi dan nomor jaringan Wi-Fi.
 

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'api.dart';
+import 'costs.dart';
 import 'hazards.dart';
 
 // Only alert text crosses the platform channel. Reuse the authenticated SSE
@@ -14,6 +15,7 @@ class MobileAlarms {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   final status = ValueNotifier<String>('starting');
   AlarmLatch _latch = AlarmLatch();
+  BudgetLatch _budget = BudgetLatch();
   int _session = 0;
   bool _running = false;
   MonitorState? _latest;
@@ -54,6 +56,17 @@ class MobileAlarms {
     if (!supported) return;
     _latest = state;
     if (!_running) return;
+    final billing = state?.online == true ? state?.billing : null;
+    final previous = _budget.active;
+    final notify = _budget.update(billing);
+    if (notify || previous != _budget.active) {
+      unawaited(
+        _send('budget', {
+          'title': notify ? budgetTitle(billing!) : '',
+          'detail': notify ? budgetDetail(billing!) : '',
+        }),
+      );
+    }
     if (state?.online != true) _latch = AlarmLatch();
     final risk = state == null ? Hazards.clear : Hazards.from(state);
     final ring = state != null && _latch.update(state, risk);
@@ -88,6 +101,7 @@ class MobileAlarms {
     status.value = 'stopped';
     _latest = null;
     _last = null;
+    _budget = BudgetLatch();
     unawaited(_send('stop'));
   }
 }

@@ -3,8 +3,7 @@ import secrets
 
 import paho.mqtt.client as mqtt
 
-from .monitor import ApiError
-from .protocol import CONTROL_LIMITS, TOPICS
+from .protocol import CONTROL_LIMITS, TOPICS, ApiError
 
 logger = logging.getLogger(__name__)
 

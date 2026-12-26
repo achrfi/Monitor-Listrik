@@ -1,4 +1,4 @@
-"""Demo interaktif skenario daya dan suhu di emulator Android.
+"""Demo interaktif skenario daya, suhu dan biaya di emulator Android.
 
 Semua telemetri berasal dari laboratorium MQTT/SQLite terisolasi. Skrip ini
 tidak menghubungi broker privat, server asli, atau ESP32 fisik.
@@ -17,10 +17,23 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+logger = logging.getLogger(__name__)
 PACKAGE = "com.monitorlistrik.monitor_listrik"
 AVD_DEFAULT = "Monitor_Listrik"
+NORMAL_PORT = 5564  # Khusus Mulai-Emulator.cmd; jangan reset data aplikasi di sini.
 APK = ROOT / "app/build/app/outputs/flutter-apk/app-release.apk"
 LAB_LOGIN = "lab-operator"  # token sementara mqtt_lab; bukan token operator asli
+
+RATE = 1_500
+BUDGET = 150_000
+MONTH_START = {"hari": 1, "hari_bulan": 30, "kwh_bulan": 0, "kwh_hari": 0}
+# Pilihan: nama bukti, kWh bulan ini, kode peringatan backend, tampilan APK.
+COST_STEPS = {
+    "10": ("biaya-75", 75, None, "Indikator kuning, tanpa notifikasi"),
+    "11": ("biaya-prediksi", 87, "forecast", "Prediksi melebihi anggaran"),
+    "12": ("biaya-90", 90, "near", "Anggaran hampir habis"),
+    "13": ("biaya-100", 100, "limit", "Batas anggaran tercapai"),
+}
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
@@ -90,6 +103,7 @@ def run_capture(args, timeout=30, check=True):
     try:
         result = subprocess.run(
             [str(arg) for arg in args],
+            check=False,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -134,22 +148,59 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def separate_demo_avd(avd):
+    """Use only the hardware profile when the normal emulator owns the AVD lock."""
+    home = Path(os.environ.get("ANDROID_USER_HOME", Path.home() / ".android"))
+    source = Path(os.environ.get("ANDROID_AVD_HOME", home / "avd")) / f"{avd}.ini"
+    if not source.is_file():
+        raise RuntimeError("Profil AVD tidak ditemukan. Tutup emulator biasa lalu ulangi demo.")
+    fields = dict(
+        line.split("=", 1) for line in source.read_text(encoding="utf-8-sig").splitlines()
+        if "=" in line
+    )
+    if not fields.get("path") or not fields.get("target"):
+        raise RuntimeError("Profil AVD tidak lengkap. Tutup emulator biasa lalu ulangi demo.")
+    config = Path(fields["path"]) / "config.ini"
+    name = f"{avd}_Demo"
+    directory = Path(os.environ["LOCALAPPDATA"]) / "MonitorListrik" / "demo-avd"
+    data = directory / f"{name}.avd"
+    data.mkdir(parents=True, exist_ok=True)
+    # Never copy userdata, snapshots, keys or other files from the normal Android session.
+    shutil.copyfile(config, data / "config.ini")
+    (directory / f"{name}.ini").write_text(
+        f"avd.ini.encoding=UTF-8\npath={data}\ntarget={fields['target']}\n", encoding="utf-8"
+    )
+    return name, {**os.environ, "ANDROID_AVD_HOME": str(directory)}
+
+
 def ensure_emulator(adb, run_dir):
     devices = adb_devices(adb)
-    if "emulator-5562" in devices and devices["emulator-5562"] == "device":
-        return "emulator-5562"
-    for serial, state in devices.items():
-        if state == "device":
-            return serial
-    emulator = find_emulator()
     avd = os.environ.get("MONITOR_AVD", AVD_DEFAULT)
+    if devices.get("emulator-5562") == "device":
+        name = run_capture(
+            [adb, "-s", "emulator-5562", "shell", "getprop", "ro.boot.qemu.avd_name"]
+        ).stdout.strip()
+        if name in (avd, f"{avd}_Demo"):
+            return "emulator-5562"
+    emulator = find_emulator()
     avds = run_capture([emulator, "-list-avds"], timeout=20).stdout.splitlines()
     if avd not in [line.strip() for line in avds]:
         raise RuntimeError(f"AVD '{avd}' tidak ditemukan. Daftar: {', '.join(avds) or '-'}")
-    port = next((p for p in range(5562, 5582, 2) if port_free(p)), None)
+    port = next(
+        (
+            p for p in range(5562, 5582, 2)
+            if p != NORMAL_PORT and f"emulator-{p}" not in devices
+            and port_free(p) and port_free(p + 1)
+        ),
+        None,
+    )
     if port is None:
         raise RuntimeError("Tidak ada port emulator kosong di 5562-5580.")
     serial = f"emulator-{port}"
+    env = None
+    if f"emulator-{NORMAL_PORT}" in devices:
+        avd, env = separate_demo_avd(avd)
+        print("Emulator biasa aktif. Demo memakai profil Android terpisah.")
     emulator_log = run_dir / "emulator.log"
     print(f"Menjalankan emulator AVD {avd} di port {port} (dengan audio)...")
     log_file = emulator_log.open("wb")
@@ -169,14 +220,16 @@ def ensure_emulator(adb, run_dir):
                 "-feature",
                 "-Vulkan",
             ],
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
     except OSError as exc:
-        log_file.close()
         raise RuntimeError(f"Gagal menjalankan emulator: {exc}") from exc
+    finally:
+        log_file.close()
     deadline = time.monotonic() + 180
     last_note = 0.0
     while time.monotonic() < deadline:
@@ -187,10 +240,14 @@ def ensure_emulator(adb, run_dir):
                 check=False,
             ).stdout.strip()
             if booted == "1":
+                actual = run_capture(
+                    [adb, "-s", serial, "shell", "getprop", "ro.boot.qemu.avd_name"]
+                ).stdout.strip()
+                if actual != avd:
+                    raise RuntimeError(f"AVD di {serial} berbeda. Aplikasi tidak diubah.")
                 print(f"Emulator siap: {serial}")
                 return serial
         if process.poll() is not None:
-            log_file.close()
             detail = log_tail(emulator_log)
             raise RuntimeError(
                 "Emulator berhenti sebelum siap."
@@ -219,6 +276,7 @@ class Adb:
     def bytes(self, *args, timeout=30):
         result = subprocess.run(
             [str(self.adb), "-s", self.serial, *[str(arg) for arg in args]],
+            check=False,
             capture_output=True,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
@@ -264,19 +322,23 @@ class KeepAlive:
 
     def set(self, label, data):
         with self.lock:
+            self.lab.send("telemetri", data)
+            # A purchase must use this frame, not the previous PZEM reading.
+            self.lab.wait(lambda s: s["ready"] and all(
+                s["telemetri"][key] == value for key, value in data.items()
+            ))
             self.label = label
             self.data = data
-            self.lab.send("telemetri", data)
 
     def _run(self):
         while not self.stop.wait(2.0):
             with self.lock:
-                data = self.data
-            if data is not None:
-                try:
-                    self.lab.send("telemetri", data)
-                except Exception:
-                    pass
+                # A late frame with a lower e would look like a PZEM reset.
+                if self.data is not None:
+                    try:
+                        self.lab.send("telemetri", self.data)
+                    except (AssertionError, RuntimeError, OSError) as exc:
+                        logger.warning("Gagal mengirim telemetri demo: %s", exc)
 
     def close(self):
         self.stop.set()
@@ -332,18 +394,17 @@ def setup_lab(adb, lab, mlab, run_dir):
         )
         adb.shell(f"input text http://127.0.0.1:{port}")
         time.sleep(0.5)
-        adb.shell("input tap 540 1395")
+        # The keyboard moves the form by different amounts on a fresh AVD.
+        adb.shell("input keyevent KEYCODE_TAB")
         time.sleep(0.5)
         adb.shell(f"input text {LAB_LOGIN}")
         time.sleep(0.5)
-        adb.shell("input keyevent 4")
-        time.sleep(0.6)
-        adb.shell("input tap 540 1750")
+        adb.shell("input keyevent KEYCODE_ENTER")
         if not seen.wait(12):
             try:
                 capture(adb, run_dir, "login-gagal")
-            except Exception:
-                pass
+            except (RuntimeError, OSError) as exc:
+                logger.warning("Gagal menyimpan bukti login: %s", exc)
             raise RuntimeError("Aplikasi belum membuka SSE. Periksa emulator lalu coba lagi.")
         print("Aplikasi terhubung ke backend laboratorium.")
         lab.send("konfig", dict(mlab.CONFIG, wifi=dict(mlab.wifi(), add=True)), True)
@@ -365,13 +426,51 @@ def fmt_state(data):
     )
 
 
+def start_billing(feeder, normal, operator, *, prepaid):
+    """Start a fresh simulated month without rewinding the cumulative meter."""
+    lab = feeder.lab
+    client = lab.app.test_client()
+    base = feeder.data["e"]
+    feeder.set("Awal bulan", {**normal, **MONTH_START, "e": base})
+
+    def save(path, **values):
+        revision = lab.monitor.snapshot()["billing"]["revision"]
+        result = client.post(path, headers=operator, json={"revision": revision, **values})
+        if result.status_code not in (200, 201):
+            raise RuntimeError(f"Gagal menyiapkan biaya demo (HTTP {result.status_code}).")
+
+    # A valid frame with no budget re-arms the APK for intentional replays.
+    mode = "prepaid" if prepaid else "postpaid"
+    save("/api/billing", mode=mode, budget=None, rate_cents=RATE * 100)
+    if prepaid:
+        save("/api/billing/purchases", amount=RATE * 100, wh=100_000)
+    save("/api/billing", mode=mode, budget=BUDGET, rate_cents=RATE * 100)
+    return base
+
+
+def billing_step(feeder, normal, base, choice):
+    _, kwh, expected, label = COST_STEPS[choice]
+    feeder.set(label, {
+        **normal, "e": base + kwh, "kwh_bulan": kwh, "kwh_hari": 3,
+        "hari": 25, "hari_bulan": 30,
+    })
+    billing = feeder.lab.monitor.snapshot()["billing"]
+    if billing["alert"] != expected or billing["month"] != kwh * RATE or billing["reset"]:
+        raise RuntimeError("Biaya demo tidak sesuai. Ulangi skenario tanpa mengubah tarif atau anggaran.")
+    return billing
+
+
+def rupiah(amount):
+    return f"Rp{amount:,}".replace(",", ".")
+
+
 def main():
     try:
         return run()
     except KeyboardInterrupt:
         print("\nDemo dihentikan.")
         return 0
-    except Exception as exc:
+    except (RuntimeError, OSError, AssertionError, ValueError) as exc:
         print(f"\nGAGAL: {exc}")
         if os.environ.get("MONITOR_DEMO_TRACE"):
             traceback.print_exc()
@@ -379,7 +478,7 @@ def main():
 
 
 def run():
-    print("=== DEMO SKENARIO DAYA & SUHU MONITOR LISTRIK ===")
+    print("=== DEMO MONITOR LISTRIK: DAYA, SUHU & BIAYA ===")
     print("Data sintetis dari MQTT/SQLite laboratorium terisolasi.")
     print("Tidak mengirim perintah ke server asli atau ESP32 fisik.\n")
     if not APK.is_file():
@@ -417,6 +516,7 @@ def run():
             normal = mlab.telemetry(
                 p=330, i=1.6, t=[30.4, 31.2, 32.0, 31.4], suhu=32.0,
                 relay=[1, 1, 1, 1], alarm=0, status="NORMAL",
+                e=1000, **MONTH_START,
             )
             daya90 = mlab.telemetry(
                 p=810, i=3.7, t=[30.4, 31.2, 32.0, 31.4], suhu=32.0,
@@ -441,6 +541,7 @@ def run():
             print("\nSiap. Emulator menampilkan Ringkasan normal dan data dijaga segar.\n")
 
             def apply(name, label, data, delay=3.2, evidence=False, prefix=""):
+                data = {**data, **MONTH_START, "e": feeder.data["e"]}
                 feeder.set(label, data)
                 print(f"[{label}] {fmt_state(data)}")
                 time.sleep(delay)
@@ -448,13 +549,45 @@ def run():
                     capture(adb, run_dir, f"{prefix}-{name}")
 
             def reset_normal(delay=4.0):
+                if feeder.data["kwh_bulan"] > 0:
+                    adb.shell("cmd statusbar collapse")
+                    time.sleep(0.5)
+                    adb.shell("input tap 108 2050")  # Ringkasan
                 apply("normal", "Normal", normal, delay=delay)
-                print("  Normal: notifikasi alarm dibersihkan.")
+                print("  Normal: peringatan daya, suhu dan biaya dibersihkan.")
+
+            def demo_biaya(choice=None):
+                automatic = choice is None
+                adb.shell("cmd statusbar collapse")
+                adb.shell(f"am start -W -n {PACKAGE}/.MainActivity")
+                time.sleep(0.5)
+                adb.shell("input tap 756 2050")  # Biaya, layar 1080x2280
+                base = start_billing(feeder, normal, mlab.OPERATOR, prepaid=automatic)
+                mode = "Prabayar: token Rp150.000 (100 kWh)" if automatic else "Pascabayar"
+                print(f"\n{mode} | {rupiah(RATE)}/kWh | Anggaran {rupiah(BUDGET)}")
+                print("Tab Biaya: daya dan suhu normal. Peringatan biaya memakai notifikasi biasa.")
+                time.sleep(1.5)
+                for key in COST_STEPS if automatic else [choice]:
+                    name, _, alert, label = COST_STEPS[key]
+                    billing = billing_step(feeder, normal, base, key)
+                    print(f"  {rupiah(billing['month'])} terpakai | "
+                          f"Prediksi {rupiah(billing['forecast'])} | {label}")
+                    time.sleep(4 if automatic else 2)
+                    if automatic:
+                        capture(adb, run_dir, name)
+                        if alert:
+                            adb.shell("cmd statusbar expand-notifications")
+                            try:
+                                time.sleep(1.5)
+                                capture(adb, run_dir, f"{name}-panel")
+                            finally:
+                                adb.shell("cmd statusbar collapse")
+                print("  Pilih 7 untuk melihat notifikasi atau 5 untuk kembali normal.")
 
             def full_demo():
                 print(
                     "\nDemo lengkap: normal -> daya 90% -> overload -> normal -> "
-                    "suhu 90% -> suhu lewat batas.\n"
+                    "suhu 90% -> suhu lewat batas -> normal -> biaya prabayar.\n"
                 )
                 reset_normal(3.0)
                 apply(
@@ -484,6 +617,8 @@ def run():
                     "  Cek: notifikasi 'Suhu tinggi', bunyi alarm, getaran, "
                     "Colokan 3 & 4 OFF.\n"
                 )
+                reset_normal(3.0)
+                demo_biaya()
                 print("Demo lengkap selesai. Telemetri terakhir tetap dijaga segar.")
 
             while True:
@@ -492,14 +627,20 @@ def run():
                 print("2. Daya berlebih         (990 W / 900 W)")
                 print("3. Suhu 90% batas        (49,5 C, Colokan 3 & 4)")
                 print("4. Suhu lewat batas      (58 C / 62 C, Colokan 3 & 4)")
-                print("5. Reset normal          (330 W, suhu normal)")
-                print("6. Demo lengkap otomatis")
+                print("5. Reset normal          (330 W, suhu normal, tanpa peringatan biaya)")
+                print("6. Demo lengkap otomatis (daya, suhu, lalu biaya)")
                 print("7. Buka panel notifikasi")
                 print("8. Tutup panel notifikasi")
                 print("9. Simpan bukti sekarang (screenshot + log notifikasi/getaran)")
+                print("\n--- MANAJEMEN LISTRIK | ANGGARAN Rp150.000 ---")
+                print("10. Anggaran 75%         (Rp112.500, indikator kuning saja)")
+                print("11. Prediksi berlebih    (Rp157.500 di akhir bulan)")
+                print("12. Anggaran 90%         (Rp135.000, hampir habis)")
+                print("13. Anggaran 100%        (Rp150.000, batas tercapai)")
+                print("14. Demo biaya otomatis  (prabayar, semua tahap + panel notifikasi)")
                 print("0. Keluar")
                 try:
-                    choice = input("Pilih [0-9]: ").strip()
+                    choice = input("Pilih [0-14]: ").strip()
                 except EOFError:
                     break
                 if choice == "0":
@@ -543,11 +684,15 @@ def run():
                     elif choice == "9":
                         safe = re.sub(r"[^a-z0-9]+", "-", feeder.label.lower()).strip("-")
                         capture(adb, run_dir, f"manual-{safe or 'bukti'}")
+                    elif choice in COST_STEPS:
+                        demo_biaya(choice)
+                    elif choice == "14":
+                        demo_biaya()
                     else:
                         print("  Pilihan tidak dikenal.")
                 except KeyboardInterrupt:
                     raise
-                except Exception as exc:
+                except (RuntimeError, OSError, AssertionError, ValueError) as exc:
                     print(f"  Gagal menjalankan pilihan: {exc}")
 
             print(

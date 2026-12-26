@@ -9,19 +9,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import BoundedSemaphore, Condition
 
-from .protocol import CONTROL_LIMITS, decode, integer, reported, valid_network
+from .billing import Billing, estimate, wh
+from .protocol import CONTROL_LIMITS, ApiError, decode, integer, reported, valid_network
 
 FRESH_SECONDS = 6
 CONFIRM_SECONDS = 10
 WIFI_SECONDS = 100
 HEARTBEAT = 3
 logger = logging.getLogger(__name__)
-
-
-class ApiError(Exception):
-    def __init__(self, message, status=400):
-        super().__init__(message)
-        self.status = status
 
 
 class WriterBusy(RuntimeError):
@@ -47,8 +42,14 @@ class History:
                     received REAL NOT NULL, body TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS mqtt_time ON mqtt_log(source, kind, received);
+                CREATE TABLE IF NOT EXISTS energy_meter (
+                    source TEXT PRIMARY KEY, last_wh INTEGER NOT NULL, reset_id INTEGER NOT NULL
+                );
             """)
             self.last_id = db.execute("SELECT coalesce(max(id),0) FROM mqtt_log").fetchone()[0]
+            self.last_wh, self.reset_id = db.execute(
+                "SELECT last_wh,reset_id FROM energy_meter WHERE source=?", (source,)
+            ).fetchone() or (None, 0)
         self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mqtt-log")
         self.slots = BoundedSemaphore(2048)
         self.tail = None
@@ -74,19 +75,33 @@ class History:
     def append(self, kind, received, body):
         # One bridge per DB. Reserve the same sortable id for SSE and HTTP before I/O.
         self.last_id = max(self.last_id + 1, int(received * 1_000_000))
+        if kind == "telemetri" and body["e"] is not None and body["alarm"] != 1:
+            current = wh(body["e"])
+            if self.last_wh is not None and current < self.last_wh:
+                self.reset_id = self.last_id
+            self.last_wh = current
         if self.slots.acquire(blocking=False):
-            self.tail = self.writer.submit(self._store, self.last_id, kind, received, body)
+            self.tail = self.writer.submit(
+                self._store, self.last_id, kind, received, body, self.last_wh, self.reset_id
+            )
         else:
             logger.error("Antrean SQLite penuh. Sampel %s tidak tersimpan.", self.last_id)
         return {"id": self.last_id, "at": stamp(received), **body}
 
-    def _store(self, row_id, kind, received, body):
+    def _store(self, row_id, kind, received, body, last_wh, reset_id):
         try:
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute(
                     "INSERT INTO mqtt_log(id,source,kind,received,body) VALUES (?,?,?,?,?)",
                     (row_id, self.source, kind, received, json.dumps(body)),
                 )
+                if kind == "telemetri" and last_wh is not None:
+                    db.execute(
+                        "INSERT INTO energy_meter VALUES (?,?,?) ON CONFLICT(source) DO UPDATE "
+                        "SET last_wh=excluded.last_wh, reset_id=excluded.reset_id "
+                        "WHERE last_wh!=excluded.last_wh OR reset_id!=excluded.reset_id",
+                        (self.source, last_wh, reset_id),
+                    )
         except sqlite3.Error:
             logger.exception("Gagal menyimpan riwayat %s.", row_id)
         finally:
@@ -148,6 +163,7 @@ class History:
 class Monitor:
     def __init__(self, history, clock=time.monotonic):
         self.history = history
+        self.billing = Billing(history)
         self.clock = clock
         self.changed = Condition()
         self.broker = False
@@ -178,7 +194,10 @@ class Monitor:
         age = None
         if self.sample:
             age = max(0, int(time.time() - datetime.fromisoformat(self.sample["at"]).timestamp()))
+        live = self.broker and self.status == "online" and self.fresh_until is not None
         return {
+            "billing": estimate(self.billing.config, self.billing.latest,
+                                self.sample if live else None, self.history.reset_id),
             "broker": self.broker,
             "status": self.status,
             "ready": self.ready,

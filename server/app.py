@@ -6,10 +6,10 @@ from threading import BoundedSemaphore
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from .monitor import ApiError, History, Monitor
+from .monitor import History, Monitor
 from .mqtt import MqttBridge
 from .operator_token import read_token
-from .protocol import Broker
+from .protocol import ApiError, Broker
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "server" / "data"
@@ -94,6 +94,18 @@ def create_app(
     @app.post("/api/commands")
     def command():
         return jsonify(monitor.command(request.get_json(silent=True), bridge.publish)), 202
+
+    @app.post("/api/billing")
+    def billing():
+        return jsonify(monitor.billing.save(monitor, request.get_json(silent=True)))
+
+    @app.get("/api/billing/purchases")
+    def purchases():
+        return jsonify(purchases=monitor.billing.purchases())
+
+    @app.post("/api/billing/purchases")
+    def topup():
+        return jsonify(monitor.billing.save(monitor, request.get_json(silent=True), topup=True)), 201
 
     @app.post("/api/wifi")
     def wifi():

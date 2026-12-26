@@ -16,6 +16,8 @@ class AlarmService : Service() {
     companion object {
         const val DANGER = "electrical_danger"
         const val ALERT_ID = 202
+        const val BUDGET_ID = 203
+        private const val BUDGET = "terminal_budget"
         private const val MONITOR = "live_monitor"
         private const val STATUS_ID = 201
         private val audio = AudioAttributes.Builder()
@@ -27,6 +29,9 @@ class AlarmService : Service() {
             manager.createNotificationChannel(
                 NotificationChannel(MONITOR, "Pemantauan ESP32", NotificationManager.IMPORTANCE_LOW)
                     .apply { setSound(null, null); setShowBadge(false) }
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(BUDGET, "Anggaran listrik terminal", NotificationManager.IMPORTANCE_DEFAULT)
             )
             manager.createNotificationChannel(
                 NotificationChannel(DANGER, "Bahaya daya dan suhu", NotificationManager.IMPORTANCE_HIGH)
@@ -62,6 +67,7 @@ class AlarmService : Service() {
         super.onCreate()
         channels(manager)
         manager.cancel(ALERT_ID)
+        manager.cancel(BUDGET_ID)
         startForeground(STATUS_ID, status())
     }
 
@@ -72,6 +78,16 @@ class AlarmService : Service() {
 
     @Suppress("DEPRECATION")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "budget") {
+            val title = intent.getStringExtra("title").orEmpty()
+            val detail = intent.getStringExtra("detail").orEmpty()
+            if (title.isEmpty()) manager.cancel(BUDGET_ID)
+            else manager.notify(BUDGET_ID, builder(BUDGET)
+                .setContentTitle(title).setContentText(detail)
+                .setStyle(Notification.BigTextStyle().bigText(detail))
+                .setAutoCancel(true).build())
+            return START_NOT_STICKY
+        }
         if (intent == null || !intent.hasExtra("online")) return START_NOT_STICKY
         val connected = intent.getBooleanExtra("online", false)
         if (online != connected) {
@@ -113,6 +129,7 @@ class AlarmService : Service() {
 
     override fun onDestroy() {
         manager.cancel(ALERT_ID)
+        manager.cancel(BUDGET_ID)
         super.onDestroy()
     }
 }

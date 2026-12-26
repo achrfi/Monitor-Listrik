@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
+import 'billing.dart';
 import 'design.dart';
 import 'hazards.dart';
 import 'outlet_history.dart';
@@ -164,6 +165,7 @@ class Dashboard extends StatelessWidget {
     final relay = data?['relay'] as List?;
     final count = relay?.where((v) => v == 1).length;
     final power = _Power(state: state, online: on);
+    final costs = CostPreview(state: state, online: on, open: () => select(3));
     final readings = Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -303,6 +305,7 @@ class Dashboard extends StatelessWidget {
               outlets,
               const SizedBox(height: 20),
               energy,
+              costs,
               const SizedBox(height: 16),
               readings,
             ],
@@ -324,6 +327,7 @@ class Dashboard extends StatelessWidget {
               ],
             ),
             outlets,
+            costs,
           ],
         );
       },

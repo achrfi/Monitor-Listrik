@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
+import 'billing.dart';
 import 'dashboard.dart';
 import 'design.dart';
 import 'hazards.dart';
@@ -244,11 +245,18 @@ class _MonitorShellState extends State<MonitorShell> {
     final wide =
         width >= 920 && MediaQuery.textScalerOf(context).scale(15) <= 18;
     final gap = width >= 680 ? 32.0 : 16.0;
-    const labels = ['Ringkasan', 'Colokan', 'Riwayat', 'Pengaturan'];
+    const labels = [
+      'Ringkasan',
+      'Colokan',
+      'Riwayat',
+      'Manajemen Listrik',
+      'Pengaturan',
+    ];
     const icons = [
       Icons.home_outlined,
       Icons.power_outlined,
       Icons.insert_chart_outlined,
+      Icons.account_balance_wallet_outlined,
       Icons.settings_outlined,
     ];
     final navigation = Row(
@@ -265,7 +273,7 @@ class _MonitorShellState extends State<MonitorShell> {
               child: Semantics(
                 selected: _page == i,
                 button: true,
-                label: labels[i],
+                label: i == 3 ? 'Biaya' : labels[i],
                 excludeSemantics: true,
                 onTap: () => _select(i),
                 child: InkWell(
@@ -284,7 +292,7 @@ class _MonitorShellState extends State<MonitorShell> {
                         FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text(
-                            labels[i],
+                            i == 3 ? 'Biaya' : labels[i],
                             style: caption.copyWith(
                               fontSize: 12,
                               color: _page == i ? amber : mutedInk,
@@ -400,8 +408,15 @@ class _MonitorShellState extends State<MonitorShell> {
                           ),
                         const SizedBox(height: 16),
                         AlarmLine(state: state, live: live, risk: risk),
+                        if (live &&
+                            state.online &&
+                            state.billing?['alert'] != null)
+                          BudgetNotice(
+                            data: state.billing!,
+                            open: _page == 3 ? null : () => _select(3),
+                          ),
                         if (MobileAlarms.supported &&
-                            (_page == 3 || _page == 0))
+                            (_page == 4 || _page == 0))
                           ValueListenableBuilder<String>(
                             valueListenable: _alarms.status,
                             builder: (context, status, _) {
@@ -457,7 +472,12 @@ class _MonitorShellState extends State<MonitorShell> {
                             state: state,
                             live: live,
                           ),
-                          3 => SettingsForm(
+                          3 => BillingPage(
+                            api: _api!,
+                            state: state,
+                            live: live,
+                          ),
+                          4 => SettingsForm(
                             api: _api!,
                             state: state,
                             live: live,

@@ -129,6 +129,16 @@ class MonitorApi {
 
   Future<Json> history(int hours) => _send('GET', '/api/history?hours=$hours');
 
+  Future<void> saveBilling(Json body) => _send('POST', '/api/billing', body);
+
+  Future<void> recordPurchase(Json body) =>
+      _send('POST', '/api/billing/purchases', body);
+
+  Future<List<Json>> purchases() async {
+    final data = await _send('GET', '/api/billing/purchases');
+    return (data['purchases'] as List).cast<Json>();
+  }
+
   void close() => _client.close();
 }
 
@@ -144,6 +154,7 @@ class MonitorState {
   Json? get sample => json['telemetri'] as Json?;
   Json? get event => json['event'] as Json?;
   Json? get config => json['konfig'] as Json?;
+  Json? get billing => json['billing'] as Json?;
   DateTime? get receivedAt => DateTime.tryParse(sample?['at'] as String? ?? '');
   Json? command(String target) => json['commands'][target] as Json?;
   bool pending(String target) => command(target)?['status'] == 'pending';
