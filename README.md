@@ -2,6 +2,8 @@
 
 Flutter Web dan Android menampilkan satu terminal ESP32 melalui **ESP32 ↔ broker MQTT ↔ Flask ↔ Flutter**. Flask menyimpan riwayat di SQLite. Aplikasi hanya memerlukan alamat Flask dan token operator.
 
+**[Konteks proyek dan pin ESP32](context.md)** · [Panduan teknologi, skrip, dan perintah Windows](PANDUAN.md) · [Reset token operator](PANDUAN.md#reset-token-operator) · [Menu demo](PANDUAN.md#menu-demo)
+
 ## Memantau dari HP
 
 1. Buka **Ringkasan**. Cek koneksi, waktu pembaruan, alarm, lalu bandingkan daya total dengan batas ESP32. Jika pembacaan PZEM gagal, jangan mengandalkan proteksi daya.
