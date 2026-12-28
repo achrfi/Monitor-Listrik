@@ -13,8 +13,8 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
-from server.app import create_app
-from server.protocol import Broker
+from web.app import create_app
+from web.protocol import Broker
 
 OPERATOR = {"Authorization": "Bearer lab-operator"}
 CONFIG = {"batas": 900, "trip": 55, "saklar": [1, 1, 1, 1], "prio": [1, 2, 3, 4], "mute": 0}

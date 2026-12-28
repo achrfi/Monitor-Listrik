@@ -45,4 +45,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     write_token(args.path, rotate=args.rotate)
     if not read_token(args.path):
-        raise SystemExit("Token operator kosong atau tidak valid. Jalankan dengan -GantiToken.")
+        raise SystemExit("Token operator kosong atau tidak valid. Jalankan dengan --rotate.")

@@ -7,12 +7,11 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from mqtt_lab import CONFIG, MOSQUITTO, OPERATOR, Lab, telemetry, wifi
-
-from server.app import create_app
-from server.monitor import WriterBusy
-from server.operator_token import read_token, write_token
-from server.protocol import Broker
+from web.app import create_app
+from web.monitor import WriterBusy
+from web.operator_token import read_token, write_token
+from web.protocol import Broker
+from web.tests.mqtt_lab import CONFIG, MOSQUITTO, OPERATOR, Lab, telemetry, wifi
 
 
 class MonitorTest(unittest.TestCase):

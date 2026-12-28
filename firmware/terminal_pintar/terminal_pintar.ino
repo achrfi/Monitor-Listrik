@@ -49,7 +49,7 @@
 #include "mqtt_local.h"  // Salin dari mqtt_local.example.h dan isi di komputer lokal.
 // Daftar Wi-Fi (maks 8) diatur lewat Serial Monitor TANPA upload ulang, contoh:
 //   wifi add NamaWifi SandiWifi  |  wifi list  |  wifi del NamaWifi  |  wifi scan  |  wifi status
-// (untuk nama dan sandi yang mengandung spasi gunakan Atur-WiFi.cmd). Dahulukan pilihan
+// Gunakan pemisah tab jika nama atau sandi mengandung spasi. Dahulukan pilihan
 // USB atau jaringan terakhir yang berhasil masuk MQTT. WIFI_SSID/WIFI_PASS hanya dipakai
 // sebagai jaringan bawaan kalau daftar masih kosong.
 

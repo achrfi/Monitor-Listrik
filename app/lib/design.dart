@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 
-// Smart Home App · https://getdesign.md/mobile-app-templates/smart-home-app
 const night = Color(0xff121418);
 const surface = Color(0xff1d2026);
 const raised = Color(0xff292e36);

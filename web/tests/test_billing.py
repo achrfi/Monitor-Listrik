@@ -4,10 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from mqtt_lab import CONFIG, OPERATOR, telemetry
-
-from server.app import create_app
-from server.protocol import Broker
+from web.app import create_app
+from web.protocol import Broker
+from web.tests.mqtt_lab import CONFIG, OPERATOR, telemetry
 
 
 class BillingTest(unittest.TestCase):

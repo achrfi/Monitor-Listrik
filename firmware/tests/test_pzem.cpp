@@ -1,4 +1,4 @@
-// Uji lokal tanpa board: g++ -std=c++11 tests/test_pzem.cpp -o /tmp/test_pzem
+// Uji lokal tanpa board: g++ -std=c++11 firmware/tests/test_pzem.cpp -o /tmp/test_pzem
 #include <assert.h>
 #include "../terminal_pintar/validasi_pzem.h"
 

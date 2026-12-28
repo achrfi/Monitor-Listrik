@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-// Salin sebagai mqtt_local.h. Gunakan ID yang sama dengan server/data/mqtt.json.
+// Salin sebagai mqtt_local.h. Gunakan ID yang sama dengan web/data/mqtt.json.
 const char* DEVICE_ID = "ISI_ID_UNIK";
 
 // Biarkan placeholder jika mengatur Wi-Fi melalui USB.

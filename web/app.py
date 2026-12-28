@@ -12,7 +12,7 @@ from .operator_token import read_token
 from .protocol import ApiError, Broker
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "server" / "data"
+DATA = ROOT / "web" / "data"
 LIVE_VIEWERS = 8
 
 

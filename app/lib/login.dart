@@ -12,10 +12,10 @@ void showGuide(BuildContext context) => showDialog<void>(
     title: const Text('Panduan koneksi', style: heading),
     content: const Text(
       '1. Hubungkan perangkat dan laptop ke Wi-Fi yang sama.\n\n'
-      '2. Jalankan Mulai-Privat.cmd di laptop dan biarkan terminal terbuka.\n\n'
-      '3. Di Android, isi alamat server dari terminal, termasuk port. '
+      '2. Jalankan broker MQTT dan server Monitor Listrik di laptop.\n\n'
+      '3. Di Android, isi alamat server laptop beserta portnya. '
       'Gunakan HTTPS dari HP untuk menambahkan jaringan.\n\n'
-      '4. Masukkan token dari server\\data\\operator.txt dan tekan Hubungkan.',
+      '4. Masukkan token operator dari pengelola server dan tekan Hubungkan.',
       style: bodyStyle,
     ),
     actions: [

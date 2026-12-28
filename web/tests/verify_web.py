@@ -1,4 +1,4 @@
-"""Run with project root on PYTHONPATH and a built Flutter Web app."""
+"""Run python -m web.tests.verify_web from the project root after building Flutter Web."""
 
 import copy
 import os
@@ -9,11 +9,11 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from mqtt_lab import CONFIG, Lab, telemetry, wifi
 from playwright.sync_api import sync_playwright
 from waitress import serve
 
-from server.app import LIVE_VIEWERS
+from web.app import LIVE_VIEWERS
+from web.tests.mqtt_lab import CONFIG, Lab, telemetry, wifi
 
 
 def verify(page, lab):
@@ -60,7 +60,7 @@ def verify(page, lab):
     visible("Akses operator")
     layouts("login", "Akses operator")
     button("Panduan koneksi")
-    visible("Jalankan Mulai-Privat.cmd")
+    visible("Jalankan broker MQTT dan server")
     button("Tutup")
     button("Hubungkan")
     visible("Isi token operator")

@@ -5,19 +5,19 @@
   <p><strong>Terminal pintar empat colokan berbasis ESP32</strong></p>
   <p>Pantau daya total, kenali colokan yang panas, dan kelola biaya listrik dari Web atau Android.</p>
   <p>
-    <a href="terminal_pintar/terminal_pintar.ino"><img src="https://img.shields.io/badge/ESP32-BB3032?style=for-the-badge&amp;logo=espressif&amp;logoColor=white" alt="ESP32" /></a>
-    <a href="server/mqtt.py"><img src="https://img.shields.io/badge/MQTT%20%2B%20TLS-660066?style=for-the-badge&amp;logo=mqtt&amp;logoColor=white" alt="MQTT dengan TLS" /></a>
-    <a href="requirements.txt"><img src="https://img.shields.io/badge/Python%203.10%2B-306998?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.10+" /></a>
-    <a href="server/monitor.py"><img src="https://img.shields.io/badge/SQLite-084061?style=for-the-badge&amp;logo=sqlite&amp;logoColor=white" alt="SQLite" /></a>
+    <a href="firmware/terminal_pintar/terminal_pintar.ino"><img src="https://img.shields.io/badge/ESP32-BB3032?style=for-the-badge&amp;logo=espressif&amp;logoColor=white" alt="ESP32" /></a>
+    <a href="web/mqtt.py"><img src="https://img.shields.io/badge/MQTT%20%2B%20TLS-660066?style=for-the-badge&amp;logo=mqtt&amp;logoColor=white" alt="MQTT dengan TLS" /></a>
+    <a href="web/requirements.txt"><img src="https://img.shields.io/badge/Python%203.10%2B-306998?style=for-the-badge&amp;logo=python&amp;logoColor=white" alt="Python 3.10+" /></a>
+    <a href="web/monitor.py"><img src="https://img.shields.io/badge/SQLite-084061?style=for-the-badge&amp;logo=sqlite&amp;logoColor=white" alt="SQLite" /></a>
     <a href="app/lib/"><img src="https://img.shields.io/badge/Flutter-0267A6?style=for-the-badge&amp;logo=flutter&amp;logoColor=white" alt="Flutter" /></a>
   </p>
   <p><strong>Tugas Besar Internet of Things · Telkom University</strong></p>
   <p>
     <a href="#fitur-utama">Fitur</a> ·
+    <a href="#struktur-proyek">Struktur</a> ·
     <a href="#cara-kerja">Cara kerja</a> ·
+    <a href="#pin-esp32">Pin ESP32</a> ·
     <a href="#mulai-cepat">Mulai cepat</a> ·
-    <a href="#demo-tanpa-esp32">Demo</a> ·
-    <a href="context.md#pemetaan-pin-esp32">Pin ESP32</a> ·
     <a href="#pengujian">Pengujian</a>
   </p>
   <img src="docs/images/dashboard.png" width="100%" alt="Dashboard menampilkan 540 W dari batas 900 W dan empat relay aktif. Tampilan HP memperlihatkan grafik suhu keempat colokan." />
@@ -39,6 +39,16 @@ Pada contoh di atas, daya terminal baru mencapai **60% dari batas**. Namun, jika
 - **Prabayar dan pascabayar.** Masukkan tarif atau catat nominal dan kWh dari struk isi ulang. Mulai tanggal 4, aplikasi memperkirakan biaya akhir bulan dan memperingatkan jika prediksi melebihi anggaran.
 
 **Cakupan pengukuran:** satu PZEM mengukur energi gabungan empat colokan. Suhu tersedia per colokan. Estimasi biaya hanya mencakup pemakaian terminal; aplikasi tidak membaca saldo meter PLN.
+
+## Struktur proyek
+
+| Folder | Isi | Mulai dari |
+| --- | --- | --- |
+| [app/](app/) | Antarmuka Flutter untuk Android dan browser, notifikasi Android dengan Kotlin. | [Kode Flutter](app/lib/main.dart) · [Android](app/android/) · [Halaman Web](app/web/) |
+| [web/](web/) | Server Flask, API, koneksi MQTT, pembaruan SSE, SQLite dan perhitungan biaya. | [Server](web/__main__.py) · [API](web/app.py) · [Biaya](web/billing.py) |
+| [firmware/](firmware/) | Sketch Arduino untuk ESP32, sensor, relay, buzzer dan koneksi Wi-Fi. | [Sketch](firmware/terminal_pintar/terminal_pintar.ino) · [Prioritas](firmware/terminal_pintar/prioritas.h) · [Validasi PZEM](firmware/terminal_pintar/validasi_pzem.h) |
+
+Android dan Web berbagi kode tampilan di `app/lib/`. Flutter memakai `app/web/` saat membuat versi browser. Server di `web/` menyajikan hasil build dari `app/build/web/` dan menyediakan API yang sama untuk kedua platform.
 
 ## Cara kerja
 
@@ -65,9 +75,22 @@ ESP32 memeriksa proteksi sekitar **setiap detik** dan mengirim telemetri sekitar
 | 990 W selama sekitar 3 detik | Jika semua colokan aktif dengan prioritas `[1, 2, 3, 4]`, ESP32 memutus colokan 4 dahulu, lalu mengukur ulang sebelum memutus colokan berikutnya. |
 | Kembali di bawah batas | Setelah jeda pemulihan, ESP32 mendahulukan angka prioritas terkecil di antara colokan yang memenuhi syarat. |
 
-Lihat [logika proteksi dan kode alarm](context.md#cara-kerja-proteksi) serta [implementasi prioritas](terminal_pintar/prioritas.h).
+Jika angka prioritas sama, ESP32 memutus nomor colokan terbesar lebih dahulu dan menyalakan nomor terkecil lebih dahulu. [Lihat implementasi prioritas](firmware/terminal_pintar/prioritas.h).
 
 </details>
+
+## Pin ESP32
+
+| Komponen | GPIO ESP32 | Fungsi |
+| --- | --- | --- |
+| Relay colokan 1–4 | `25`, `26`, `27`, `33` | Urut sesuai nomor colokan, aktif `HIGH`. |
+| Empat DS18B20 | `4` | Jalur data 1-Wire bersama. Cocokkan urutan alamat probe dengan posisi colokan. |
+| PZEM-004T v3 | `16` (RX), `17` (TX) | UART2: RX ESP32 menerima dari TX PZEM, TX ESP32 mengirim ke RX PZEM. |
+| Buzzer | `23` | Alarm lokal. |
+| LED biru | `2` | Indikator koneksi Wi-Fi. |
+
+> [!WARNING]
+> Lepaskan sumber PLN dan seluruh beban sebelum memeriksa rangkaian atau mengunggah firmware. Relay dapat aktif otomatis setelah ESP32 menyala. Jika PZEM gagal, firmware tidak otomatis memutus semua relay. Prototipe ini tidak menggantikan pengaman instalasi listrik.
 
 ## Mulai cepat
 
@@ -77,7 +100,7 @@ Jalankan dari **PowerShell di Windows**. Siapkan Git, Python 3.10+ dan Flutter. 
 git clone https://github.com/achrfi/Monitor-Listrik.git
 cd Monitor-Listrik
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r web\requirements.txt
 cd app
 flutter pub get
 flutter build web --no-web-resources-cdn
@@ -85,53 +108,54 @@ flutter build apk --release
 cd ..
 ```
 
-Jika hanya memakai Web, lewati perintah build APK. Hasil build tersedia di `app\build\web\` dan `app\build\app\outputs\flutter-apk\app-release.apk`. APK lokal memakai kunci debug. Lihat [panduan instalasi](PANDUAN.md#instalasi-dan-build) untuk rincian.
+Jika hanya memakai Web, lewati perintah build APK. APK lokal tersedia di `app\build\app\outputs\flutter-apk\app-release.apk` dan menggunakan kunci debug.
 
-### Demo tanpa ESP32
+### Konfigurasi perangkat dan broker
 
-Siapkan Mosquitto 2.x di `PATH` atau tentukan lokasi `mosquitto.exe` melalui `MOSQUITTO_BIN`. Buat emulator Android bernama `Monitor_Listrik` dengan layar 1080 × 2280. Setelah APK tersedia, jalankan:
+Siapkan broker Mosquitto privat dengan TLS, sertifikat CA yang dipercaya dan akun terpisah untuk ESP32 serta Flask. Buat berkas lokal dari contoh berikut, lalu lengkapi nilainya sebelum menjalankan sistem.
 
 ```powershell
-.\Demo-Skenario.cmd
+New-Item -ItemType Directory -Force .\web\data | Out-Null
+if (!(Test-Path .\web\data\mqtt.json)) {
+    Copy-Item .\web\mqtt.example.json .\web\data\mqtt.json
+}
+if (!(Test-Path .\firmware\terminal_pintar\mqtt_local.h)) {
+    Copy-Item .\firmware\terminal_pintar\mqtt_local.example.h .\firmware\terminal_pintar\mqtt_local.h
+}
 ```
 
-| Pilihan | Skenario |
-| :---: | --- |
-| `6` | Demo otomatis dari peringatan daya, suhu tinggi, hingga biaya prabayar. |
-| `14` | Demo anggaran Rp150.000: indikator 75%, prediksi berlebih, lalu peringatan 90% dan 100%. |
-| `5` / `0` | Kembali ke kondisi normal / keluar dari lab. |
+1. **Server:** isi `web/data/mqtt.json` dengan host sesuai sertifikat broker, port TLS, ID perangkat, akun Flask dan lokasi CA. Jalur `ca_file` relatif terhadap berkas JSON, atau gunakan jalur absolut.
+2. **ESP32:** isi `firmware/terminal_pintar/mqtt_local.h` dengan ID yang sama, nama broker yang dapat dijangkau ESP32, port, akun perangkat, CA publik dan Wi-Fi 2,4 GHz. Gunakan MAC unik jika diperlukan.
+3. **Firmware:** buka [terminal_pintar.ino](firmware/terminal_pintar/terminal_pintar.ino) di Arduino IDE dengan dukungan ESP32 dan pustaka PubSubClient, OneWire, DallasTemperature serta PZEM004Tv30. Pastikan waktu NTP tersedia untuk verifikasi sertifikat.
 
-Demo memakai broker lokal dan SQLite sementara. Skrip menghapus data aplikasi pada **emulator uji**, lalu masuk otomatis ke lab. Emulator biasa di port `5564` dikecualikan. [Lihat semua pilihan demo →](PANDUAN.md#menu-demo)
+Batasi izin MQTT ke topik `terminalpintar/<device_id>/` milik perangkat. ESP32 menerbitkan `status`, `konfig`, `telemetri` dan `event`. Flask hanya mengirim kendali yang diizinkan ke `set/` dan penambahan jaringan melalui `provision/wifi`. Simpan kredensial, token operator dan kunci privat di luar Git.
 
-### Menghubungkan ESP32 asli
+### Menjalankan dashboard
 
-> [!WARNING]
-> Lepaskan sumber PLN dan seluruh beban sebelum mengunggah firmware. Relay dapat aktif otomatis setelah ESP32 menyala. Prototipe ini tidak menggantikan pengaman instalasi listrik.
+Setelah broker aktif, jalankan dari folder utama repositori:
 
-1. Cocokkan [pin dan posisi sensor](context.md#pemetaan-pin-esp32) dengan perangkat. Gunakan [sketch ESP32](terminal_pintar/terminal_pintar.ino) dan Wi-Fi 2,4 GHz.
-2. [Siapkan broker privat dan konfigurasi lokal](PANDUAN.md#3-hubungkan-perangkat-asli). Gunakan ID perangkat yang sama, akun terpisah untuk Flask dan ESP32, serta TLS dengan sertifikat terverifikasi. Kredensial dan kunci privat harus tetap di luar Git.
-3. Untuk Mosquitto portabel yang sudah dikonfigurasi, jalankan `.\Mulai-Privat.cmd -LocalOnly`. Jika broker sudah berjalan, gunakan `.\Mulai-Monitor.cmd -LocalOnly`.
-4. Buka [dashboard lokal](http://127.0.0.1:8080/) dan masuk dengan token operator dari `server\data\operator.txt`. Periksa koneksi broker, status ESP32 dan waktu pembaruan.
+```powershell
+.\.venv\Scripts\python.exe .\web\operator_token.py .\web\data\operator.txt
+.\.venv\Scripts\python.exe -m web --operator-file .\web\data\operator.txt
+```
 
-Untuk akses HP, hentikan dashboard dengan `Ctrl+C`, lalu jalankan kembali tanpa `-LocalOnly` di jaringan tepercaya. Ikuti [panduan HTTPS untuk HP](docs/referensi.md#https-untuk-hp). HTTP melalui LAN mengirim token tanpa enkripsi.
+Buka [dashboard lokal](http://127.0.0.1:8080/). Masuk dengan token dari `web/data/operator.txt` yang dibuka secara privat. Perintah pertama mempertahankan token yang sudah ada. Tambahkan `--rotate` pada perintah tersebut hanya saat perlu mencabut akses lama.
 
-## Struktur proyek
+<details>
+<summary><strong>Akses dari Android dan instalasi lama</strong></summary>
 
-| Lokasi | Peran | Mulai dari |
-| --- | --- | --- |
-| [terminal_pintar/](terminal_pintar/) | Firmware Arduino ESP32, sensor dan proteksi | [Sketch](terminal_pintar/terminal_pintar.ino) · [Validasi PZEM](terminal_pintar/validasi_pzem.h) |
-| [server/](server/) | Flask, MQTT, SSE, riwayat SQLite dan biaya | [API](server/app.py) · [Pemantauan](server/monitor.py) · [Biaya](server/billing.py) |
-| [app/](app/) | Flutter Web dan Android, notifikasi Kotlin | [Navigasi](app/lib/main.dart) · [Grafik](app/lib/history.dart) · [Alarm](app/lib/mobile_alarms.dart) |
-| [tools/](tools/) | Otomatisasi emulator dan pengaturan Wi-Fi lewat USB | [Demo](tools/demo_skenario.py) · [Wi-Fi](tools/wifi_esp32.py) |
-| [tests/](tests/) | Lab MQTT, tes backend, Web dan logika firmware | [Lab](tests/mqtt_lab.py) · [Tes Web](tests/verify_web.py) |
+- **Emulator Android:** gunakan `http://10.0.2.2:8080` untuk mengakses server di laptop.
+- **HP fisik:** gunakan jaringan tepercaya dan sertifikat dashboard yang mencakup nama host laptop. Tambahkan `--host 0.0.0.0 --https-port 8443 --cert <sertifikat> --key <kunci>` pada perintah server dengan lokasi berkas yang sesuai. Ini juga membuka HTTP pada LAN. Gunakan URL HTTPS dari HP, percayai hanya CA yang telah diverifikasi dan jangan abaikan peringatan sertifikat.
+- **Instalasi lama:** jika data masih di `server/data/`, arahkan `IOT_MQTT_CONFIG` dan `IOT_DB` ke berkas MQTT dan SQLite lama serta `--operator-file` ke token yang sudah digunakan. Jalankan satu server per database. Jika memperbarui sketch, pastikan `mqtt_local.h` berada di folder sketch yang baru.
+
+</details>
 
 ## Pengujian
 
-Jalankan dari folder proyek. Tes USB memerlukan Tkinter dan pySerial. Tes integrasi MQTT menggunakan Mosquitto lokal dan dapat berstatus `skipped` jika executable tidak ditemukan.
+Tes integrasi menggunakan [lab MQTT](web/tests/mqtt_lab.py) dengan broker loopback dan SQLite sementara. Sediakan Mosquitto 2.x di `PATH` atau atur `MOSQUITTO_BIN` agar tes broker tidak dilewati.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install pyserial
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m unittest discover -s web/tests -v
 cd app
 dart analyze lib test
 dart test/hazards_check.dart
@@ -140,13 +164,7 @@ dart test/series_check.dart
 cd ..
 ```
 
-Lihat [pengujian Web dan firmware](docs/referensi.md#verifikasi-lokal-tanpa-perangkat). Demo memeriksa respons aplikasi terhadap data sintetis. Akurasi sensor, posisi probe, isolasi dan kerja kontak relay perlu diperiksa pada perangkat fisik.
-
-## Dokumentasi
-
-- **[Konteks proyek](context.md)** — latar belakang, tujuan, perangkat keras, GPIO dan kode alarm.
-- **[Panduan Windows](PANDUAN.md)** — skrip, [reset token operator](PANDUAN.md#reset-token-operator), emulator dan [pemecahan masalah](PANDUAN.md#pemecahan-masalah).
-- **[Referensi teknis](docs/referensi.md)** — autentikasi, HTTPS, Wi-Fi, [API dan topik MQTT](docs/referensi.md#antarmuka).
+Untuk [uji antarmuka Web](web/tests/verify_web.py), siapkan Playwright Python dan Chromium, lalu jalankan `.\.venv\Scripts\python.exe -m web.tests.verify_web` setelah build Web. Kompilasi dan jalankan setiap [tes firmware](firmware/tests/) secara terpisah dengan C++11. Akurasi sensor, isolasi dan kerja kontak relay tetap perlu diperiksa pada perangkat fisik.
 
 ---
 

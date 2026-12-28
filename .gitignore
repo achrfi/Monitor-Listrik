@@ -9,6 +9,12 @@
 *.pfx
 *.p12
 /server/data/
+/web/data/
+/web/.venv/
+/firmware/terminal_pintar/mqtt_local.h
+/firmware/terminal_pintar/build/
+/firmware/terminal_pintar/*.bin
+/firmware/terminal_pintar/*.elf
 /terminal_pintar/mqtt_local.h
 /terminal_pintar/build/
 /terminal_pintar/*.bin
