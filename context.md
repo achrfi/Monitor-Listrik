@@ -144,7 +144,8 @@ Demo membuktikan perilaku aplikasi terhadap data sintetis. Pemetaan kabel, kondi
 ## Dokumen dan kode acuan
 
 - [PANDUAN.md](PANDUAN.md) — instalasi, perintah Windows, reset token operator, emulator dan pemecahan masalah.
-- [README.md](README.md) — penggunaan aplikasi, jaringan privat, autentikasi dan kontrak API.
+- [README.md](README.md) — gambaran proyek, pratinjau aplikasi dan cara mencoba.
+- [Referensi teknis](docs/referensi.md) — penggunaan aplikasi, jaringan privat, autentikasi dan kontrak API.
 - [Firmware utama](terminal_pintar/terminal_pintar.ino) — GPIO, sensor, kendali relay, Wi-Fi dan MQTT.
 - [Prioritas](terminal_pintar/prioritas.h), [validasi PZEM](terminal_pintar/validasi_pzem.h) dan [perhitungan energi](terminal_pintar/energi_bulanan.h) — logika perangkat.
 - [Pemantauan server](server/monitor.py), [estimasi biaya](server/billing.py) dan [peringatan aplikasi](app/lib/hazards.dart) — pemrosesan data setelah diterima dari ESP32.

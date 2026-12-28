@@ -30,7 +30,7 @@ Jika laptop sudah dikonfigurasi, jalankan **`.\Mulai-Privat.cmd`** untuk memanta
 | Emulator Android biasa | `http://10.0.2.2:8080` — `10.0.2.2` mengarah ke laptop dari dalam emulator. |
 | HP di Wi-Fi yang sama | Utamakan URL HTTPS yang dicetak peluncur, misalnya `https://nama-laptop.local:18443/`. Gunakan nama dan port aktual. |
 
-Secara bawaan dashboard menerima koneksi LAN. **HTTP lewat LAN mengirim token tanpa enkripsi.** Gunakan jaringan tepercaya dan ikuti [pemasangan CA untuk HP](README.md#https-untuk-hp). Jangan lewati peringatan sertifikat. TLS untuk MQTT hanya melindungi jalur broker.
+Secara bawaan dashboard menerima koneksi LAN. **HTTP lewat LAN mengirim token tanpa enkripsi.** Gunakan jaringan tepercaya dan ikuti [pemasangan CA untuk HP](docs/referensi.md#https-untuk-hp). Jangan lewati peringatan sertifikat. TLS untuk MQTT hanya melindungi jalur broker.
 
 **Berhenti atau ganti mode:** tekan `Ctrl+C` di terminal yang menjalankan dashboard. Mosquitto yang dijalankan terpisah tetap aktif. Jalankan ulang dengan opsi yang diinginkan. Jika dashboard masih berjalan di port yang sama, peluncur menampilkan alamat aktif dan mempertahankan mode aksesnya. Gunakan satu proses backend per database.
 
@@ -233,7 +233,7 @@ Semua rute `/api/` memerlukan token operator pada header `Authorization` dengan 
 
 Topik MQTT berawalan `terminalpintar/<device_id>/`. Broker menyimpan pesan terakhir `status` dan `konfig`. Pesan `telemetri` dan `event` dikirim tanpa penyimpanan tersebut. Kendali listrik memakai bilangan bulat pada target `set/` yang diizinkan, QoS 0 dan `retain=false`.
 
-**HTTP `202` berarti perintah masih menunggu konfirmasi.** Periksa konfigurasi terbaru dan keluaran relay pada telemetri selanjutnya. Sistem tidak mengirim ulang perintah lama setelah koneksi terputus. Lihat [kontrak pesan dan batas nilai](README.md#antarmuka).
+**HTTP `202` berarti perintah masih menunggu konfirmasi.** Periksa konfigurasi terbaru dan keluaran relay pada telemetri selanjutnya. Sistem tidak mengirim ulang perintah lama setelah koneksi terputus. Lihat [kontrak pesan dan batas nilai](docs/referensi.md#antarmuka).
 
 ## Pengujian
 
@@ -261,7 +261,7 @@ dart test/series_check.dart
 Pop-Location
 ```
 
-Lihat [verifikasi lokal](README.md#verifikasi-lokal-tanpa-perangkat) untuk pengujian Web dengan Playwright dan logika firmware dengan C++.
+Lihat [verifikasi lokal](docs/referensi.md#verifikasi-lokal-tanpa-perangkat) untuk pengujian Web dengan Playwright dan logika firmware dengan C++.
 
 ## Pemecahan masalah
 
